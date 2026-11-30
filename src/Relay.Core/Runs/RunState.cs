@@ -1,0 +1,232 @@
+using System.Text.Json.Serialization;
+using Relay.Core.Config;
+
+namespace Relay.Core.Runs;
+
+/// <summary>
+/// Everything about one run, persisted as run.json after every step. It is both the resume state
+/// and the record that report.md is rendered from; there is no other state file.
+/// </summary>
+public sealed class RunState
+{
+    public string RunId { get; set; } = "";
+
+    /// <summary>The work item as given on the command line: ADO id, GitHub issue URL or file path.</summary>
+    public string WorkItem { get; set; } = "";
+    public string? Title { get; set; }
+
+    /// <summary>The work item as markdown, captured once by intake and given to every agent.</summary>
+    public string? Brief { get; set; }
+    public string? Profile { get; set; }
+    public RunStatus Status { get; set; } = RunStatus.Running;
+    public string? Message { get; set; }
+    public DateTimeOffset StartedAt { get; set; }
+    public DateTimeOffset? EndedAt { get; set; }
+
+    /// <summary>One entry per 'relay run' invocation, so resumes are visible.</summary>
+    public List<Invocation> Invocations { get; set; } = [];
+    public List<StageRecord> Stages { get; set; } = [];
+
+    /// <summary>Targets proposed by the plan agent when the profile names none.</summary>
+    public List<TargetDefinition> PlannedTargets { get; set; } = [];
+    public List<TargetRecord> Targets { get; set; } = [];
+    public List<HumanTouch> HumanTouches { get; set; } = [];
+    public List<Approval> Approvals { get; set; } = [];
+
+    /// <summary>External writes already performed, keyed so a resumed run never repeats one.</summary>
+    public List<WriteRecord> Writes { get; set; } = [];
+    public List<string> Assumptions { get; set; } = [];
+
+    /// <summary>Questions waiting for a human. The run stops as AwaitingAnswers until they are answered.</summary>
+    public List<Question> OpenQuestions { get; set; } = [];
+
+    /// <summary>Answered questions. Every later agent sees them as part of the work item.</summary>
+    public List<Decision> Decisions { get; set; } = [];
+
+    /// <summary>Clarify rounds asked so far.</summary>
+    public int ClarifyRounds { get; set; }
+
+    /// <summary>Messages for people, kept as drafts (shown in the report) unless policy allows sending.</summary>
+    public Dictionary<string, string> Drafts { get; set; } = [];
+    public UsageTotals Usage { get; set; } = new();
+
+    public StageRecord GetOrAddStage(string id)
+    {
+        var record = Stages.FirstOrDefault(s => s.Id == id);
+        if (record is null)
+        {
+            record = new StageRecord { Id = id };
+            Stages.Add(record);
+        }
+
+        return record;
+    }
+
+    public TargetRecord GetOrAddTarget(string id)
+    {
+        var record = Targets.FirstOrDefault(t => t.Id == id);
+        if (record is null)
+        {
+            record = new TargetRecord { Id = id };
+            Targets.Add(record);
+        }
+
+        return record;
+    }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<RunStatus>))]
+public enum RunStatus
+{
+    Running,
+
+    /// <summary>Stopped on request (--until); the next run continues.</summary>
+    Paused,
+    AwaitingApproval,
+
+    /// <summary>Waiting for a human to answer the open questions; the next run asks them.</summary>
+    AwaitingAnswers,
+    Succeeded,
+    Failed,
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<StepStatus>))]
+public enum StepStatus
+{
+    Pending,
+    Running,
+    Succeeded,
+    Failed,
+    Skipped,
+    Held,
+}
+
+public sealed class Invocation
+{
+    public DateTimeOffset StartedAt { get; set; }
+    public DateTimeOffset? EndedAt { get; set; }
+    public RunStatus? Outcome { get; set; }
+}
+
+public sealed class StageRecord
+{
+    public string Id { get; set; } = "";
+    public StepStatus Status { get; set; } = StepStatus.Pending;
+    public DateTimeOffset? StartedAt { get; set; }
+    public DateTimeOffset? EndedAt { get; set; }
+    public int Attempts { get; set; }
+    public string? Summary { get; set; }
+    public string? Error { get; set; }
+
+    /// <summary>Files that prove the stage's work, relative to the run folder.</summary>
+    public List<string> Evidence { get; set; } = [];
+    public long AgentMilliseconds { get; set; }
+}
+
+public sealed class TargetRecord
+{
+    public string Id { get; set; } = "";
+    public StepStatus Status { get; set; } = StepStatus.Pending;
+    /// <summary>The shared clone of the repository; the target works in its own worktree (<see cref="Checkout"/>).</summary>
+    public string? Source { get; set; }
+
+    /// <summary>This run's worktree for the target.</summary>
+    public string? Checkout { get; set; }
+    public string? Branch { get; set; }
+
+    /// <summary>HEAD when Relay started on the branch; the review covers BaseCommit..HeadCommit.</summary>
+    public string? BaseCommit { get; set; }
+    public string? HeadCommit { get; set; }
+
+    /// <summary>Last commit the checks passed on. Publish requires it to equal HeadCommit.</summary>
+    public string? VerifiedCommit { get; set; }
+
+    /// <summary>Last commit the reviewer passed. Publish requires it to equal HeadCommit when review is configured.</summary>
+    public string? ReviewedCommit { get; set; }
+    public string? PullRequest { get; set; }
+
+    /// <summary>Latest PR summary from the connector: state, approvals, open threads, checks.</summary>
+    public string? PullRequestState { get; set; }
+    public string? Note { get; set; }
+
+    /// <summary>Per-stage progress for this target (provision, implement, verify, review, publish, ci).</summary>
+    public Dictionary<string, StepStatus> Steps { get; set; } = [];
+
+    /// <summary>Blocking findings of the last failed review; the next reviewer must confirm each is resolved.</summary>
+    public List<ReviewFinding> OpenFindings { get; set; } = [];
+}
+
+/// <summary>A reviewer's finding. Blocking findings must be fixed before a human reviews the change.</summary>
+public sealed record ReviewFinding(bool Blocking, string Location, string Problem, string? Fix)
+{
+    public override string ToString() =>
+        $"- [{(Blocking ? "blocking" : "minor")}] {Location}: {Problem}" + (string.IsNullOrWhiteSpace(Fix) ? "" : $" Fix: {Fix}");
+}
+
+/// <summary>A decision an agent needs from a human: what, why it matters, its recommendation, and the choices.</summary>
+public sealed class Question
+{
+    public string Stage { get; set; } = "";
+
+    /// <summary>The target whose agent asked, when the question came from one.</summary>
+    public string? Target { get; set; }
+
+    /// <summary>Set when Relay itself asks, so it can find the decision that answers this question.</summary>
+    public string? Key { get; set; }
+
+    /// <summary>The exact items the question is about (for example the test changes Relay asks to allow).</summary>
+    public List<string> Items { get; set; } = [];
+    public string Text { get; set; } = "";
+    public string? Why { get; set; }
+    public string? Recommendation { get; set; }
+    public List<string> Options { get; set; } = [];
+}
+
+public sealed class Decision
+{
+    public string Stage { get; set; } = "";
+
+    /// <summary>The answered question's <see cref="Runs.Question.Key"/> and <see cref="Runs.Question.Items"/>.</summary>
+    public string? Key { get; set; }
+    public List<string> Items { get; set; } = [];
+    public string Question { get; set; } = "";
+    public string Answer { get; set; } = "";
+
+    /// <summary>"human", or "recommendation" when accepted unattended (--approve clarify).</summary>
+    public string By { get; set; } = "";
+}
+
+public sealed class HumanTouch
+{
+    public DateTimeOffset At { get; set; }
+
+    /// <summary>requirement, answers or approval.</summary>
+    public string Kind { get; set; } = "";
+    public string Detail { get; set; } = "";
+    public double Minutes { get; set; }
+}
+
+public sealed class Approval
+{
+    public string Stage { get; set; } = "";
+
+    /// <summary>Hash of the stage and the exact commits approved; new commits need a new approval.</summary>
+    public string ScopeHash { get; set; } = "";
+    public DateTimeOffset At { get; set; }
+    public string By { get; set; } = "";
+}
+
+public sealed class WriteRecord
+{
+    public string Key { get; set; } = "";
+    public DateTimeOffset At { get; set; }
+    public string Detail { get; set; } = "";
+}
+
+public sealed class UsageTotals
+{
+    public long InputTokens { get; set; }
+    public long OutputTokens { get; set; }
+    public double AiCredits { get; set; }
+    public long AgentMilliseconds { get; set; }
+}

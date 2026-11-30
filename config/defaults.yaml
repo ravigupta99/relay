@@ -1,0 +1,59 @@
+# Relay built-in defaults. Your relay.yaml overrides any key it sets (maps merge, lists replace).
+
+stages:
+  - id: intake       # read the work item, pick a profile
+  - id: provision    # git: clone and branch each target, so clarify and plan can read the repositories and their guidance
+  - id: clarify      # agent (read-only): grills you on open decisions, a round at a time; asks nothing when the item is clear
+    with: { max_rounds: "3" }
+  - id: plan         # agent: researches standards and plans; a read-only critic reviews plan.md; proposes targets when the profile names none
+    with: { review_cycles: "1" }
+  - id: implement    # agents: one per target, in parallel, inside its checkout
+  - id: verify       # run each target's checks; bounded fix loop
+    with: { fix_cycles: "2" }
+  - id: review       # rubber duck: a separate read-only reviewer; blocking findings go back for a fix
+    with: { review_cycles: "1" }
+  - id: publish      # human approval, then push and open or update the PR
+    approval: true
+  - id: ci           # watch PR checks; bounded fix loop
+  - id: wrapup       # stakeholder update, drafted per policy
+
+policies:
+  outbound_messages: DraftOnly
+  push_allow: ["relay/*"]
+  # Regexes for shell commands agents may never run. A list in relay.yaml replaces this one, so copy it when adding.
+  denied_commands:
+    - '\brm\s+-rf\s+/'
+    - '\baz\s+(group|resource)\s+delete\b'
+    - '\bgit\s+reset\s+--hard\s+origin\b'
+    # Agents read code hosts and trackers but never change them; only Relay's publish stage writes there.
+    - '\bgh\s+(pr|issue)\s+(create|comment|edit|review|close|reopen|ready|lock|unlock|delete|transfer|pin)\b'
+    - '\bgh\s+api\b.*\s(-X|--method)\s*(POST|PATCH|PUT|DELETE)\b'
+    - '\bgh\s+api\b.*\s(-f|-F|--field|--raw-field|--input)\s'
+    - '\baz\s+repos\s+pr\s+(create|update|set-vote|reviewer\s+add|work-item\s+add|policy\s+queue)\b'
+    - '\baz\s+boards\s+work-item\s+(create|update|delete|relation\s+add)\b'
+    - '\baz\s+devops\s+invoke\b.*--http-method\s+(POST|PATCH|PUT|DELETE)\b'
+  # A change that disables, skips or deletes tests fails verification like a failing check, so an agent cannot make
+  # checks pass by turning tests off. Patterns are regexes on added diff lines and on deleted file paths.
+  test_guard:
+    added_lines:
+      - '[\[,]\s*(Ignore|Explicit)\b'                                    # MSTest/NUnit [Ignore], [TestMethod, Ignore], [Explicit]
+      - '\bSkip\s*=\s*"'                                                 # xUnit [Fact(Skip = "...")]
+      - '@(pytest\.mark\.skip(if)?|unittest\.skip(If|Unless)?|Disabled|Ignore)\b'
+      - '\b(pytest\.skip|self\.skipTest|t\.Skip(Now|f)?|(it|describe|test)\.skip|xit|xdescribe)\s*\('
+    deleted_files:
+      - '(^|/)([^/]*[._-])?[Tt]ests?/.*\.(cs|fs|vb|py|java|kt|go|rs|js|jsx|ts|tsx|rb|swift|ps1)$'   # tests/, test/, generated_tests/, Foo.Tests/
+      - '(^|/)([^/]*[a-z0-9._-]Tests?|[^/]*_test|[^/]*\.(test|spec)|test_[^/]*)\.(cs|fs|vb|py|java|kt|go|rs|js|jsx|ts|tsx|rb|swift|ps1)$'   # FooTests.cs, foo_test.go, a.spec.ts, test_foo.py
+
+limits:
+  max_parallel_targets: 2
+  agent_timeout_minutes: 60
+  max_ci_cycles: 3
+
+agent:
+  plugins:
+    - marketplace: obra/superpowers-marketplace
+      name: superpowers@superpowers-marketplace
+
+profiles:
+  default:
+    description: Any task. The planning agent chooses repositories, branches and checks.

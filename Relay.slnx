@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Relay.Cli/Relay.Cli.csproj" />
+    <Project Path="src/Relay.Core/Relay.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Relay.Core.Tests/Relay.Core.Tests.csproj" />
+  </Folder>
+</Solution>

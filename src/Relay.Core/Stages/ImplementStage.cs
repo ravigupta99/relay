@@ -1,0 +1,124 @@
+using Relay.Core.Agents;
+using Relay.Core.Config;
+using Relay.Core.Engine;
+using Relay.Core.Runs;
+
+namespace Relay.Core.Stages;
+
+/// <summary>
+/// The crew: one agent per target, each inside its own checkout, running in parallel up to the configured limit. A
+/// target starts only after the targets it depends on are implemented, and its agent can read their checkouts. A target
+/// whose agent asks questions waits for the answers while the other targets carry on.
+/// </summary>
+public sealed class ImplementStage : IStage
+{
+    public string Id => "implement";
+
+    public async Task<StageResult> ExecuteAsync(StageContext context, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var git = new GitOps(context.Commands, context.LogsDirectory);
+        var outcomes = new TargetOutcomes(context);
+        using var slots = new SemaphoreSlim(Math.Max(1, context.Config.Limits.MaxParallelTargets));
+        var work = new Dictionary<string, Task>(StringComparer.OrdinalIgnoreCase);
+
+        // PendingTargets is in dependency order, so a dependency's task always exists before its dependents'.
+        foreach (var (target, record) in context.PendingTargets(Id))
+        {
+            work[target.Id] = RunAsync(target, record, [.. target.DependsOn.Where(work.ContainsKey).Select(d => work[d])]);
+        }
+
+        async Task RunAsync(TargetDefinition target, TargetRecord record, Task[] dependencies)
+        {
+            // Wait for dependencies before taking a slot, so a dependent never holds a slot its dependency needs.
+            await Task.WhenAll(dependencies).ConfigureAwait(false);
+            var unfinished = target.DependsOn
+                .Select(d => context.State.Targets.FirstOrDefault(t => string.Equals(t.Id, d, StringComparison.OrdinalIgnoreCase)))
+                .OfType<TargetRecord>()
+                .Where(d => d.Status != StepStatus.Skipped && d.Steps.GetValueOrDefault(Id) != StepStatus.Succeeded)
+                .ToList();
+            if (unfinished.Count > 0)
+            {
+                var held = unfinished.Where(d => d.Status == StepStatus.Held).Select(d => d.Id).ToList();
+                var failed = unfinished.Where(d => d.Status == StepStatus.Failed).Select(d => d.Id).ToList();
+                if (held.Count > 0)
+                {
+                    // Not failed and not waiting for answers: it waits for the same outside event as its dependency.
+                    lock (context.State)
+                    {
+                        record.Status = StepStatus.Held;
+                        record.Note = $"holding: depends on {string.Join(", ", held)}";
+                    }
+
+                    context.Save();
+                }
+                else if (failed.Count > 0)
+                {
+                    outcomes.Fail(record, $"blocked: {string.Join(", ", failed)} failed");
+                }
+                else
+                {
+                    outcomes.Wait(record, $"waiting for {string.Join(", ", unfinished.Select(d => d.Id))} to be implemented");
+                }
+
+                return;
+            }
+
+            await slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await outcomes.RunAsync(record, () => ImplementAsync(context, git, target, record, cancellationToken)).ConfigureAwait(false);
+            }
+            finally
+            {
+                slots.Release();
+            }
+        }
+
+        // Every target finishes (or fails) before the stage returns; none is abandoned mid-run.
+        await Task.WhenAll(work.Values).ConfigureAwait(false);
+        return outcomes.Result($"{work.Count} target(s) implemented", "implementation failed or blocked for");
+    }
+
+    private async Task<bool> ImplementAsync(StageContext context, GitOps git,
+        TargetDefinition target, TargetRecord record, CancellationToken cancellationToken)
+    {
+        var result = await context.Agent.RunAsync(new AgentRequest
+        {
+            Label = $"implement:{target.Id}",
+            Prompt = Prompts.Implement(context, target, record),
+            WorkingDirectory = record.Checkout!,
+            AdditionalDirectories = [context.RunDirectory],
+            ReadOnlyDirectories = [.. context.Dependencies(target).Select(d => d.Record.Checkout!)],
+            Timeout = context.AgentTimeout,
+            TranscriptFile = Path.Combine(context.LogsDirectory, $"agent-implement-{target.Id}.log"),
+        }, cancellationToken).ConfigureAwait(false);
+
+        // Commit whatever the agent left uncommitted, so verify, review and publish all see the same commit (also when
+        // the agent stopped to ask: its work so far is kept for the rerun).
+        await git.CommitPendingAsync(record.Checkout!, target.Id, $"Relay: {target.Id} changes for work item {context.State.WorkItem}").ConfigureAwait(false);
+        var head = await git.HeadAsync(record.Checkout!, target.Id).ConfigureAwait(false);
+        lock (context.State)
+        {
+            record.HeadCommit = head;
+        }
+
+        context.RecordAgent(result, target.Id);
+        lock (context.State)
+        {
+            if (result.Completed)
+            {
+                record.Steps[Id] = StepStatus.Succeeded;
+                record.Status = StepStatus.Running;
+                record.Note = null;
+            }
+            else
+            {
+                record.Note = result.Error ?? "agent did not complete";
+            }
+        }
+
+        context.Save();
+        return result.Completed;
+    }
+}

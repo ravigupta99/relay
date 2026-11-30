@@ -1,0 +1,37 @@
+# Example task profile. Copy it into your relay.yaml under `profiles:` and adapt it.
+#
+# A profile describes one kind of task: which work items it matches, what the task must achieve (instructions and the
+# references that govern it), and the repositories (targets) it works on. Relay does the rest: clarify, plan, implement,
+# verify, review, publish and keep CI green. Without a matching profile, the planner proposes the targets itself.
+
+profiles:
+  api-and-client:
+    description: Add a new API operation and expose it in the client library.
+    match:
+      work_item_types: [User Story]
+      tags: [api-change]
+    instructions: |
+      Outcome: the new operation is served by the API and callable from the client library, documented and tested.
+      Follow the repositories' own contribution guidelines and the API design guide at https://example.com/api-guidelines.
+    targets:
+      - id: api
+        repo: https://github.com/contoso/orders-api.git
+        base_branch: main
+        instructions: Implement the operation and its integration tests.
+        checks:
+          - name: build
+            command: dotnet build
+          - name: tests
+            command: dotnet test
+            timeout_minutes: 40
+      - id: client
+        repo: https://github.com/contoso/orders-client.git
+        base_branch: main
+        depends_on: [api]          # implemented after api; its agent can read the api checkout
+        instructions: Add the client method and a sample.
+        checks:
+          - name: tests
+            command: npm test
+      - id: docs
+        repo: https://github.com/contoso/orders-docs.git
+        stretch: true              # planned and reported, not worked in this run

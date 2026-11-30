@@ -1,0 +1,38 @@
+# Contributing to Relay
+
+Rules for everyone changing Relay, people and coding agents alike. Design: [docs/DESIGN.md](docs/DESIGN.md).
+Backlog: [docs/BACKLOG.md](docs/BACKLOG.md).
+
+## Relay is an engine, not a task
+
+- Relay must work for any task. Task knowledge (repositories, branches, checks, standards, instructions) belongs in
+  the user's `relay.yaml` profiles, never in engine code, prompts or defaults.
+- When a run goes wrong, fix the generic behavior that let it go wrong. Never fix the task's output by hand, and never
+  add a rule that only one task needs.
+- Keep everything in this repository public-safe: no names, ids, URLs or details of anyone's internal work items,
+  repositories, products or teams. Examples use placeholders such as `contoso` and `octo-org`.
+
+## Code quality
+
+- Write code a maintainer would accept without comment: one responsibility per class, each type where a new
+  contributor would look for it, no layers that only forward calls.
+- Add a field, parameter, type or abstraction only when the behavior needs it now. Keep data structured; do not
+  format data into strings and parse it back.
+- Comment intent that the code cannot show; do not narrate what it does.
+- Prefer the platform and framework over custom code.
+
+## Tests
+
+- Tests run the real pipeline end to end (`tests/Relay.Core.Tests/EndToEndTests.cs`: real git, a local remote, a
+  scripted agent and human). Add a focused case there for behavior you add or fix.
+- Do not add unit tests that restate the implementation or test accessors, constants or framework behavior.
+- Live connector tests are opt-in through environment variables and never change remote state without approval.
+
+## Build and test
+
+```powershell
+dotnet build
+dotnet test
+```
+
+Update docs/DESIGN.md and docs/BACKLOG.md in the same change when behavior or scope changes.

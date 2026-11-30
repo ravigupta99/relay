@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>relay</AssemblyName>
+    <RootNamespace>Relay.Cli</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Relay.Core\Relay.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Engine defaults ship next to the binary. -->
+    <Content Include="..\..\config\**\*.yaml" LinkBase="config" CopyToOutputDirectory="PreserveNewest" />
+    <!-- Skills given to specific stages (vendored, with their licence). -->
+    <Content Include="..\..\skills\**\*" LinkBase="skills" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>
