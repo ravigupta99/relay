@@ -17,11 +17,28 @@ public static class ConfigLoader
         .WithNamingConvention(UnderscoredNamingConvention.Instance)
         .Build();
 
-    /// <summary>relay.yaml location: --config, then RELAY_CONFIG, then ~/.relay/relay.yaml.</summary>
+    /// <summary>
+    /// Relay's own state folder: .local in the Relay clone (git-ignored). Developers run Relay from their clone, so its
+    /// workspace, run reports and Copilot profile stay in one place next to the code instead of in the user profile.
+    /// </summary>
+    public static string LocalStateDirectory()
+    {
+        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
+        {
+            if (Path.Exists(Path.Combine(dir.FullName, ".git")))
+            {
+                return Path.Combine(dir.FullName, ".local");
+            }
+        }
+
+        return Path.Combine(AppContext.BaseDirectory, ".local");
+    }
+
+    /// <summary>relay.yaml location: --config, then RELAY_CONFIG, then .local/relay.yaml in the Relay clone.</summary>
     public static string UserConfigPath(string? explicitPath) =>
         explicitPath
         ?? Environment.GetEnvironmentVariable(EnvironmentVariable)
-        ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".relay", "relay.yaml");
+        ?? Path.Combine(LocalStateDirectory(), "relay.yaml");
 
     /// <summary>Loads the built-in defaults from the Relay install folder, then the developer's file on top.</summary>
     public static RelayConfig Load(string userConfigPath) =>

@@ -4,11 +4,11 @@ using Relay.Core.Engine;
 namespace Relay.Core.Stages;
 
 /// <summary>
-/// Optional (off by default): grills the developer before anything is planned. A read-only agent, using the grilling
-/// skill that 'relay init' installs, finds the open decisions in the work item and asks them a round at a time (the
-/// whole frontier per round, each with a recommendation). Relay asks the developer, records the answers as decisions
-/// every later agent sees, and runs the next round, until nothing material is open or 'max_rounds' is reached. When
-/// nothing is unclear it asks nothing.
+/// On by default (turn off with stages: { clarify: { enabled: false } }). Grills the developer before anything is
+/// planned. A read-only agent, using the grilling skill that 'relay init' installs, finds the open decisions in the
+/// work item and asks them a round at a time (the whole frontier per round, each with a recommendation). Relay asks
+/// the developer, records the answers as decisions every later agent sees, and runs the next round, until nothing
+/// material is open or 'max_rounds' is reached. When nothing is unclear it asks nothing.
 /// </summary>
 public sealed class ClarifyStage : IStage
 {

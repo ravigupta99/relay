@@ -24,7 +24,7 @@ Humans answer the questions that matter, approve publishing, and merge. Relay is
 3. **Deterministic around agents** (the Stripe Minions blueprint). The engine owns ordering, state, checks, approvals and every external write. Agents work inside one stage at a time.
 4. **Safety enforced in code.** Policies run in the Copilot SDK permission handler and in the engine's write paths, not in prompts.
 5. **Little to maintain.** A run leaves `report.md`, `run.json`, `plan.md` and `logs/`. Scratch files are local and deleted when the run ends.
-6. **Isolated and reversible.** Relay keeps its state next to `relay.yaml` (`~/.relay` by default), never in its own source checkout: the workspace, the run reports and its own Copilot profile (`copilot_home`). Agents never inherit the developer's Copilot session. Deleting `~/.relay` removes everything Relay created.
+6. **Isolated and reversible.** Relay keeps all its state in `.local/` inside its own clone (git-ignored): `relay.yaml`, the workspace, the run reports and its own Copilot profile (`copilot_home`). This is a deliberate choice, not a default that happened: developers clone Relay and run it from source (nothing is distributed as a binary), so keeping everything next to the code means one place to look and one folder to delete, and no extra folder in the user profile. The trade-off is that `git clean -x` in the Relay clone deletes the worktrees, including unpublished work; `--workspace` and `--artifacts` move them elsewhere when that matters. Agents never inherit the developer's Copilot session.
 7. **Ask early, then run unattended.** The developer is grilled once, up front, in batched rounds. After that, agents decide reversible, low-risk choices themselves and record them; only irreversible, security-relevant or contract-changing decisions stop the run for a human.
 8. **Readable code.** One file per stage, no layers that only forward calls, comments where intent is not obvious. Tests run the whole pipeline end to end instead of testing internals.
 9. **No engine overhead.** The engine adds milliseconds around stages that take minutes; it saves state with an atomic file write and never polls without a reason.
@@ -37,7 +37,7 @@ work item ──> relay run
                ├─ RelayEngine: stages in order, run.json after every step, resume, evidence checks,
                │               approvals bound to commits, writes recorded so they never repeat
                │
-               ├─ Stages: intake → provision → clarify (optional) → plan → implement → verify → review → publish → ci → wrapup
+               ├─ Stages: intake → provision → clarify → plan → implement → verify → review → publish → ci → wrapup
                │
                ├─ Connectors (az, gh): work items, PRs, checks, pipelines on Azure DevOps and GitHub
                │
@@ -98,7 +98,7 @@ On Windows, Relay runs `az` through the Azure CLI's bundled Python directly, so 
 
 ## Questions: clarify up front, triage mid-run
 
-- **Clarify stage (optional, off by default).** Enable it with `stages: { clarify: { enabled: true } }`. Off, the run needs a human only at publish approval and for decisions agents escalate. On, after intake a read-only agent uses the grilling skill (from mattpocock/skills, installed by `relay init`): map the design tree and ask the whole frontier each round, every question with why it matters, options and a recommendation. Relay asks the developer all of a round's questions at once (Enter accepts the recommendation), records the answers as decisions, and runs the next round until nothing material is open or `max_rounds` (3). A clear work item is asked nothing.
+- **Clarify stage (on by default).** After intake a read-only agent uses the grilling skill (from mattpocock/skills, installed by `relay init`): map the design tree and ask the whole frontier each round, every question with why it matters, options and a recommendation. Relay asks the developer all of a round's questions at once (Enter accepts the recommendation), records the answers as decisions, and runs the next round until nothing material is open or `max_rounds` (3). A clear work item is asked nothing. For fully unattended runs, `--approve clarify` accepts the recommendations, or `stages: { clarify: { enabled: false } }` skips the stage, leaving a human only at publish approval and for decisions agents escalate.
 - **Mid-run triage.** Planning, implementing and fixing agents decide reversible, low-risk choices themselves and record them with `relay_record_assumption`. For irreversible, security-relevant or contract-changing decisions they call `relay_ask_questions` (each question with why, options and a recommendation; the call is validated and ends the turn). Relay stores the questions, asks a human, and reruns the stage with the answer. A question from one target does not stop the others: that target waits, the rest carry on, and all questions are asked together at the end of the stage.
 - **Run context, not re-decided.** Every agent gets the run context built from config: the profile, its targets (repository, base and work branch, dependencies, checks, instructions, stretch), the stage flow and the policies. The clarifier does not ask what config already settles, and looks facts up instead of asking them.
 - **Procedure lives in the tools.** Prompts state the task; the decide-or-ask rule and what a review verdict needs are in the tool descriptions, which every agent with the tool sees the same way.
@@ -126,7 +126,7 @@ On Windows, Relay runs `az` through the Azure CLI's bundled Python directly, so 
 |---|---|---|---|
 | intake | connector / file | Reads the work item into run.json; picks a profile by type, tags and title | brief in run.json |
 | provision | git | Shared clone plus a worktree per run and target on its work branch, before clarify and plan so they can read each repository and its agent guidance; holds targets waiting on an outside event (`name@condition`) | worktrees |
-| clarify (optional) | read-only agent (grilling) | Asks you the open decisions a round at a time; nothing when the item is clear | decisions in run.json |
+| clarify | read-only agent (grilling) | Asks you the open decisions a round at a time; nothing when the item is clear | decisions in run.json |
 | plan | agent, then a read-only critic | Reads each target's agent guidance and the references the task names; plans with standards, release and compatibility impact, options and decisions, and input conflicts; assigns every deliverable. A separate critic reviews `plan.md`; blocking findings go back to the planner (up to `review_cycles`), and any still open go to a human. Proposes and provisions targets when the profile names none | `plan.md`, `deliverables/` |
 | implement | agent per target, in parallel | Changes and commits locally; never pushes. A target starts after the targets it `depends_on`, and reads their checkouts (read-only) | commits |
 | verify | commands, then a fix agent | Runs the test guard and each target's checks; on failure a fix agent gets the output (up to `fix_cycles`) | check logs |

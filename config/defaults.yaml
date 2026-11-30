@@ -1,12 +1,11 @@
 # Relay built-in defaults. Your relay.yaml overrides any key it sets (maps merge, lists replace).
 
-# Stages always run in this order. Set `enabled: false` to skip one, or `enabled: true` to turn on an optional one,
-# for example in relay.yaml:   stages: { clarify: { enabled: true } }
+# Stages always run in this order. Set `enabled: false` to skip one, for example in relay.yaml:
+#   stages: { clarify: { enabled: false } }
 stages:
   intake: {}         # read the work item, pick a profile
   provision: {}      # git: clone and branch each target, so clarify and plan can read the repositories and their guidance
-  clarify:           # optional, off by default: an agent grills you on open decisions before planning
-    enabled: false
+  clarify:           # an agent grills you on open decisions before planning; asks nothing when the work item is clear
     with: { max_rounds: "3" }
   plan:              # agent: researches standards and plans; a read-only critic reviews plan.md; proposes targets when the profile names none
     with: { review_cycles: "1" }

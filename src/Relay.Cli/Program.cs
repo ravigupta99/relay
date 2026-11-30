@@ -14,8 +14,8 @@ public static class Program
     private const string Usage = """
         relay init [--workspace DIR] [--artifacts DIR] [--config FILE]
             Create or update relay.yaml, install or update Relay's own Copilot profile (plugins and skills), and check
-            prerequisites. Run it again at any time to update. Relay's state defaults to the folder of relay.yaml
-            (~/.relay): workspace (clones), runs (reports) and copilot-home.
+            prerequisites. Run it again at any time to update. Relay's state defaults to .local in this clone:
+            relay.yaml, workspace (clones), runs (reports) and copilot-home.
 
         relay run WORK_ITEM [--profile NAME] [--until STAGE] [--approve STAGE[,STAGE]] [--config FILE]
             Run, or resume, a work item: an ADO work item id, a GitHub issue URL, or a markdown file.
@@ -90,9 +90,8 @@ public static class Program
             : new Dictionary<string, object?>();
         var changed = !File.Exists(configPath);
 
-        // Relay's state lives next to relay.yaml (by default ~/.relay), never in the Relay source checkout, so cleaning a
-        // clone cannot delete worktrees with work in progress or Relay's Copilot profile.
-        var home = Path.GetDirectoryName(Path.GetFullPath(configPath))!;
+        // Relay's state defaults to .local in the Relay clone wherever relay.yaml lives (see ConfigLoader.LocalStateDirectory).
+        var home = ConfigLoader.LocalStateDirectory();
         foreach (var (key, folder) in new[] { ("workspace", "workspace"), ("artifacts", "runs"), ("copilot_home", "copilot-home") })
         {
             if (options.TryGetValue(key, out var value))
@@ -109,7 +108,7 @@ public static class Program
 
         if (changed)
         {
-            Directory.CreateDirectory(home);
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(configPath))!);
             File.WriteAllText(configPath, "# Relay config. Any key in Relay's config/defaults.yaml can be overridden here.\n" + new SerializerBuilder().Build().Serialize(yaml));
         }
 

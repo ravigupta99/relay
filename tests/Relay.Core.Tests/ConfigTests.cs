@@ -14,7 +14,8 @@ public sealed class ConfigTests
         {
             File.WriteAllText(file, "stages:\n  clarify:\n  Review:\n    with:\n      Fix_Cycles: '5'\n");
             var config = ConfigLoader.Load(file);
-            Assert.IsFalse(config.Stages["CLARIFY"].Enabled, "An empty entry keeps the default (clarify off).");
+            Assert.IsTrue(config.Stages["CLARIFY"].Enabled, "An empty entry keeps the defaults.");
+            Assert.AreEqual(3, config.Stages["clarify"].Setting("max_rounds", 0));
             Assert.AreEqual(5, config.Stages["review"].Setting("fix_cycles", 0));
             Assert.IsTrue(config.Stages["review"].Enabled);
             Assert.IsTrue(config.Profiles.ContainsKey("DEFAULT"));
