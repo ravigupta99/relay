@@ -40,6 +40,7 @@ public sealed class EndToEndTests
     public async Task WorkItem_AsksQuestions_WaitsForApproval_ThenPublishes()
     {
         var (config, workItem, remote) = await ArrangeAsync();
+        config.Stages["clarify"].Enabled = true;
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
             ("implement:app", 1) => await Task.FromResult(Ask("Rename the public Hello API?", "keep the name")),
@@ -86,6 +87,7 @@ public sealed class EndToEndTests
     public async Task ConfiguredTargets_AreProvisionedBeforePlanning_SoAgentsSeeRepoGuidance_AndTheCriticSendsThePlanBack()
     {
         var (config, workItem, remote) = await ArrangeAsync();
+        config.Stages["clarify"].Enabled = true;
         var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
         config.Profiles["default"].Targets = [new TargetDefinition { Id = "app", Repo = remote, Checks = [new Check { Name = "hello", Command = check }] }];
         config.Profiles["default"].Instructions = "Follow the release policy at https://example.com/policy.";
@@ -177,6 +179,7 @@ public sealed class EndToEndTests
 
         Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status, first.Message);
         Assert.AreEqual("api", first.OpenQuestions.Single().Target);
+        CollectionAssert.DoesNotContain(agent.Labels, "clarify", "clarify runs only when enabled");
         Assert.AreEqual(StepStatus.Succeeded, first.Targets.Single(t => t.Id == "docs").Steps["implement"], "an independent target finishes");
         CollectionAssert.DoesNotContain(agent.Labels, "implement:client", "a dependent waits for its dependency's answers");
 

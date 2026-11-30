@@ -44,9 +44,9 @@ public sealed partial class PolicyEngine(Policies policies)
             return PolicyDecision.Deny("merging is a human decision");
         }
 
-        if (OutboundMessage().IsMatch(commandText) && Policies.OutboundMessages != OutboundMessages.Send)
+        if (OutboundMessage().IsMatch(commandText))
         {
-            return PolicyDecision.Deny($"outbound messages are '{Policies.OutboundMessages}'; describe the message in your final summary instead");
+            return PolicyDecision.Deny("agents do not message people; describe the message in your final summary instead");
         }
 
         return PolicyDecision.Allow;

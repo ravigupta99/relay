@@ -14,8 +14,6 @@
   <ItemGroup>
     <!-- Engine defaults ship next to the binary. -->
     <Content Include="..\..\config\**\*.yaml" LinkBase="config" CopyToOutputDirectory="PreserveNewest" />
-    <!-- Skills given to specific stages (vendored, with their licence). -->
-    <Content Include="..\..\skills\**\*" LinkBase="skills" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

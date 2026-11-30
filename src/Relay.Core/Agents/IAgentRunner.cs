@@ -44,7 +44,7 @@ public sealed class AgentRequest
     public AgentTools Tools { get; init; } = AgentTools.AskQuestions | AgentTools.RecordAssumption;
     public TimeSpan Timeout { get; init; } = TimeSpan.FromMinutes(60);
 
-    /// <summary>Skill folders loaded only for this task (for example the grilling skill for clarify).</summary>
+    /// <summary>Extra skill folders for this task, such as the target repositories' own skills.</summary>
     public IReadOnlyList<string> SkillDirectories { get; init; } = [];
 
     /// <summary>The agent may read and run read-only commands but not edit files (used by the reviewer).</summary>

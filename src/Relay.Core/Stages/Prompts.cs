@@ -164,7 +164,7 @@ internal static class Prompts
         var profile = context.State.Profile ?? "default";
         var description = context.Config.Profiles.GetValueOrDefault(profile)?.Description;
         sb.AppendLine($"- Run {context.State.RunId}, profile '{profile}'{(string.IsNullOrWhiteSpace(description) ? "" : ": " + description)}");
-        sb.AppendLine($"- Stages, in order: {string.Join(" -> ", context.Config.Stages.Select(s => s.Approval ? $"{s.Id} (after human approval)" : s.Id))}. Current stage: {context.Stage.Id}.");
+        sb.AppendLine($"- Stages, in order: {string.Join(" -> ", context.Pipeline.Select(s => s.Approval ? $"{s.Id} (after human approval)" : s.Id))}. Current stage: {context.Stage.Id}.");
         sb.AppendLine($"- Relay clones each target under {context.Config.Workspace} and gives it its own worktree and branch. Agents never push, open or edit pull requests, or message people; Relay publishes after checks, review and human approval.");
         sb.AppendLine($"- Relay may push only to branches matching: {string.Join(", ", context.Config.Policies.PushAllow.DefaultIfEmpty("(none)"))}. Messages to people: {context.Config.Policies.OutboundMessages}.");
         var taskInstructions = context.Config.Profiles.GetValueOrDefault(profile)?.Instructions;

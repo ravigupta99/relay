@@ -20,22 +20,23 @@ public sealed class RunOptions
 }
 
 /// <summary>
-/// Runs the configured stages in order. After every step it saves run.json, so a crashed or stopped run
+/// Runs the enabled stages in Relay's order. After every step it saves run.json, so a crashed or stopped run
 /// resumes where it left off: stages that succeeded are skipped, failed ones are retried. Approval stages
 /// run only after a human approves the exact commits they will publish.
 /// </summary>
 public sealed class RelayEngine
 {
     private readonly RelayConfig _config;
-    private readonly Dictionary<string, IStage> _stages;
+    private readonly IReadOnlyList<IStage> _stages;
     private readonly IAgentRunner _agent;
     private readonly IHuman _human;
     private readonly Action<string> _log;
 
-    public RelayEngine(RelayConfig config, IEnumerable<IStage> stages, IAgentRunner agent, IHuman human, Action<string> log)
+    /// <param name="stages">Every stage Relay has, in the order they run.</param>
+    public RelayEngine(RelayConfig config, IReadOnlyList<IStage> stages, IAgentRunner agent, IHuman human, Action<string> log)
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
-        _stages = stages.ToDictionary(s => s.Id, StringComparer.OrdinalIgnoreCase);
+        _stages = stages;
         _agent = agent;
         _human = human;
         _log = log;
@@ -45,6 +46,12 @@ public sealed class RelayEngine
     {
         ArgumentNullException.ThrowIfNull(options);
         Validate();
+        if (options.UntilStage is not null && !EnabledStageIds().Contains(options.UntilStage, StringComparer.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"--until '{options.UntilStage}' is not an enabled stage. Enabled: {string.Join(", ", EnabledStageIds())}.");
+        }
+
         var store = new RunStore(_config.Artifacts);
         var runId = RunStore.RunIdFor(options.WorkItem);
         var state = store.TryLoad(runId);
@@ -110,7 +117,13 @@ public sealed class RelayEngine
     private async Task RunStagesAsync(RunState state, RunOptions options, RunStore store, string runDirectory,
         string tempDirectory, PolicyEngine policy, CommandRunner commands, CancellationToken cancellationToken)
     {
-        foreach (var stage in _config.Stages)
+        var pipeline = _stages
+            .Select(s => (Stage: s, Definition: _config.Stages.GetValueOrDefault(s.Id)))
+            .Where(p => p.Definition is { Enabled: true })
+            .Select(p => (p.Stage, Definition: p.Definition!))
+            .ToList();
+        var definitions = pipeline.Select(p => p.Definition).ToList();
+        foreach (var (stage, definition) in pipeline)
         {
             var record = state.GetOrAddStage(stage.Id);
             if (record.Status != StepStatus.Succeeded)
@@ -119,7 +132,8 @@ public sealed class RelayEngine
                 context = new StageContext
                 {
                     Config = _config, State = state, Store = store, RunDirectory = runDirectory, TempDirectory = tempDirectory,
-                    Policy = policy, Agent = _agent, Commands = commands, Targets = ResolveTargets(state), Stage = stage, Log = _log,
+                    Policy = policy, Agent = _agent, Commands = commands, Targets = ResolveTargets(state),
+                    Pipeline = definitions, Stage = definition, Log = _log,
                     ApproveAsync = (approval, ct) => ApproveAsync(approval, context!, ct),
                 };
 
@@ -129,18 +143,18 @@ public sealed class RelayEngine
                     return;
                 }
 
-                if (stage.Approval && !await ApproveAsync(stage.Id, context, cancellationToken).ConfigureAwait(false))
+                if (definition.Approval && !await ApproveAsync(stage.Id, context, cancellationToken).ConfigureAwait(false))
                 {
                     Stop(state, RunStatus.AwaitingApproval, $"Waiting for approval at '{stage.Id}'. Run again to be asked, or pass --approve {stage.Id}.");
                     return;
                 }
 
                 // A stage that stopped for answers runs again once they are in (bounded, in case an agent keeps asking).
-                var result = await ExecuteAsync(_stages[stage.Id], context, record, cancellationToken).ConfigureAwait(false);
+                var result = await ExecuteAsync(stage, context, record, cancellationToken).ConfigureAwait(false);
                 for (var rerun = 0; result.Pause == RunStatus.AwaitingAnswers && rerun < 5
                     && await AnswerOpenQuestionsAsync(context, cancellationToken).ConfigureAwait(false); rerun++)
                 {
-                    result = await ExecuteAsync(_stages[stage.Id], context, record, cancellationToken).ConfigureAwait(false);
+                    result = await ExecuteAsync(stage, context, record, cancellationToken).ConfigureAwait(false);
                 }
 
                 if (result.Pause is { } pause)
@@ -332,21 +346,18 @@ public sealed class RelayEngine
             throw new InvalidOperationException("Set 'workspace' and 'artifacts' in relay.yaml (run 'relay init').");
         }
 
-        if (_config.Stages.Count == 0)
-        {
-            throw new InvalidOperationException("No stages are configured.");
-        }
-
-        var unknown = _config.Stages.Where(s => !_stages.ContainsKey(s.Id)).Select(s => s.Id).ToList();
+        var unknown = _config.Stages.Keys.Where(id => !_stages.Any(s => string.Equals(s.Id, id, StringComparison.OrdinalIgnoreCase))).ToList();
         if (unknown.Count > 0)
         {
-            throw new InvalidOperationException($"Unknown stage(s): {string.Join(", ", unknown)}. Known: {string.Join(", ", _stages.Keys)}.");
+            throw new InvalidOperationException($"Unknown stage(s) in config: {string.Join(", ", unknown)}. Known: {string.Join(", ", _stages.Select(s => s.Id))}.");
         }
 
-        var duplicate = _config.Stages.GroupBy(s => s.Id, StringComparer.OrdinalIgnoreCase).FirstOrDefault(g => g.Count() > 1);
-        if (duplicate is not null)
+        if (!_config.Stages.Values.Any(s => s.Enabled))
         {
-            throw new InvalidOperationException($"Stage '{duplicate.Key}' is listed twice.");
+            throw new InvalidOperationException("No stages are enabled.");
         }
     }
+
+    private IEnumerable<string> EnabledStageIds() =>
+        _stages.Where(s => _config.Stages.GetValueOrDefault(s.Id) is { Enabled: true }).Select(s => s.Id);
 }

@@ -20,7 +20,11 @@ public sealed class RelayConfig
     /// <summary>Azure DevOps organization URL used to read work items, for example https://dev.azure.com/contoso.</summary>
     public string? AdoOrg { get; set; }
 
-    public List<StageDefinition> Stages { get; set; } = [];
+    /// <summary>
+    /// Stage settings keyed by stage id. Stages always run in Relay's own order; a stage runs only when it is listed
+    /// here and enabled.
+    /// </summary>
+    public Dictionary<string, StageDefinition> Stages { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Policies Policies { get; set; } = new();
     public Limits Limits { get; set; } = new();
     public AgentSettings Agent { get; set; } = new();
@@ -31,7 +35,10 @@ public sealed class RelayConfig
 
 public sealed class StageDefinition
 {
+    [YamlIgnore]
     public string Id { get; set; } = "";
+
+    public bool Enabled { get; set; } = true;
 
     /// <summary>Human gate: the stage only runs after an approval for the current commits.</summary>
     public bool Approval { get; set; }
@@ -45,7 +52,7 @@ public sealed class StageDefinition
 
 public sealed class Policies
 {
-    /// <summary>Off, DraftOnly or Send. Drafts are written into the report; nothing is sent.</summary>
+    /// <summary>DraftOnly writes messages for people (the status update) into the report; Off writes none.</summary>
     public OutboundMessages OutboundMessages { get; set; } = OutboundMessages.DraftOnly;
 
     /// <summary>Branch globs Relay may push to. Agents never push; only Relay does, after verification and approval.</summary>
@@ -71,7 +78,6 @@ public enum OutboundMessages
 {
     Off,
     DraftOnly,
-    Send,
 }
 
 public sealed class Limits
@@ -92,8 +98,11 @@ public sealed class AgentSettings
     /// </summary>
     public string? Instructions { get; set; }
 
-    /// <summary>Copilot CLI plugins (process-skill packs) installed into Relay's profile by 'relay init'.</summary>
+    /// <summary>Copilot CLI plugins (process-skill packs) that 'relay init' installs into Relay's profile and keeps updated.</summary>
     public List<PluginSource> Plugins { get; set; } = [];
+
+    /// <summary>URLs of single SKILL.md files that 'relay init' adds to Relay's profile and refreshes on every run of init.</summary>
+    public List<string> Skills { get; set; } = [];
 }
 
 public sealed class PluginSource

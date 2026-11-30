@@ -24,7 +24,7 @@ Humans answer the questions that matter, approve publishing, and merge. Relay is
 3. **Deterministic around agents** (the Stripe Minions blueprint). The engine owns ordering, state, checks, approvals and every external write. Agents work inside one stage at a time.
 4. **Safety enforced in code.** Policies run in the Copilot SDK permission handler and in the engine's write paths, not in prompts.
 5. **Little to maintain.** A run leaves `report.md`, `run.json`, `plan.md` and `logs/`. Scratch files are local and deleted when the run ends.
-6. **Isolated and reversible.** Relay has its own Copilot profile (`copilot_home`) and workspace. Agents never inherit the developer's Copilot session. Deleting those folders removes Relay.
+6. **Isolated and reversible.** Relay keeps its state next to `relay.yaml` (`~/.relay` by default), never in its own source checkout: the workspace, the run reports and its own Copilot profile (`copilot_home`). Agents never inherit the developer's Copilot session. Deleting `~/.relay` removes everything Relay created.
 7. **Ask early, then run unattended.** The developer is grilled once, up front, in batched rounds. After that, agents decide reversible, low-risk choices themselves and record them; only irreversible, security-relevant or contract-changing decisions stop the run for a human.
 8. **Readable code.** One file per stage, no layers that only forward calls, comments where intent is not obvious. Tests run the whole pipeline end to end instead of testing internals.
 9. **No engine overhead.** The engine adds milliseconds around stages that take minutes; it saves state with an atomic file write and never polls without a reason.
@@ -37,7 +37,7 @@ work item ──> relay run
                ├─ RelayEngine: stages in order, run.json after every step, resume, evidence checks,
                │               approvals bound to commits, writes recorded so they never repeat
                │
-               ├─ Stages: intake → provision → clarify → plan → implement → verify → review → publish → ci → wrapup
+               ├─ Stages: intake → provision → clarify (optional) → plan → implement → verify → review → publish → ci → wrapup
                │
                ├─ Connectors (az, gh): work items, PRs, checks, pipelines on Azure DevOps and GitHub
                │
@@ -49,7 +49,7 @@ work item ──> relay run
 
 | Component | Code | Responsibility |
 |---|---|---|
-| Config | `Config/RelayConfig.cs`, `ConfigLoader.cs` | Typed model; `defaults.yaml` + `relay.yaml` (maps merge, lists replace) |
+| Config | `Config/RelayConfig.cs`, `ConfigLoader.cs` | Typed model; `defaults.yaml` + `relay.yaml` (maps merge, lists replace); stages are a map of settings, their order is fixed in code |
 | Engine | `Engine/RelayEngine.cs`, `StageContext.cs`, `TargetOutcomes.cs` | Stage loop, resume, approvals, evidence; per-target outcomes (a target waiting for answers does not stop the others) |
 | Policies | `Engine/PolicyEngine.cs` | Shell and push decisions |
 | Agents | `Agents/IAgentRunner.cs`, `CopilotAgentRunner.cs` | The one seam to the agent harness |
@@ -59,7 +59,7 @@ work item ──> relay run
 | Process | `Process/CommandRunner.cs` | External commands with timeouts, logs and a local temp folder |
 | Report | `Report/ReportWriter.cs` | `report.md` from `run.json` |
 
-To add a stage: implement `IStage`, add it to `BuiltInStages`, list its id in the config.
+To add a stage: implement `IStage`, add it to `BuiltInStages` at its place in the order, and give it an entry in `config/defaults.yaml`.
 
 ## Where Relay uses the Copilot SDK, and why
 
@@ -77,7 +77,7 @@ The SDK runs the same agent runtime as Copilot CLI, in-process. Relay needs it r
 | Isolation | Per-session working directory and Relay's own config directory; config discovery stays off, so the developer's own skills and settings never load |
 | Task rules | Profile `instructions` (the outcome and the references that govern it) reach every agent of every target |
 | Machine rules | `agent.instructions` in relay.yaml (for example which package feeds this machine must use) reach every agent, fix agents included; task rules stay in the profile |
-| Skills and plugins | Skill loading enabled per session; Relay's installed plugins (Superpowers) passed explicitly; stage skills (grilling) from Relay's `skills/` folder; each transcript lists the skills the session loaded |
+| Skills and plugins | Skill loading enabled per session; the plugins and skills `relay init` installed in Relay's profile (Superpowers, grilling) passed explicitly; each transcript lists the skills the session loaded |
 | Measurement | Token and credit usage events per session, summed into the report |
 
 ## Connectors (Azure DevOps first, GitHub second)
@@ -98,7 +98,7 @@ On Windows, Relay runs `az` through the Azure CLI's bundled Python directly, so 
 
 ## Questions: clarify up front, triage mid-run
 
-- **Clarify stage.** After intake, a read-only agent uses the grilling skill (vendored from mattpocock/skills, MIT): map the design tree and ask the whole frontier each round, every question with why it matters, options and a recommendation. Relay asks the developer all of a round's questions at once (Enter accepts the recommendation), records the answers as decisions, and runs the next round until nothing material is open or `max_rounds` (3). A clear work item is asked nothing.
+- **Clarify stage (optional, off by default).** Enable it with `stages: { clarify: { enabled: true } }`. Off, the run needs a human only at publish approval and for decisions agents escalate. On, after intake a read-only agent uses the grilling skill (from mattpocock/skills, installed by `relay init`): map the design tree and ask the whole frontier each round, every question with why it matters, options and a recommendation. Relay asks the developer all of a round's questions at once (Enter accepts the recommendation), records the answers as decisions, and runs the next round until nothing material is open or `max_rounds` (3). A clear work item is asked nothing.
 - **Mid-run triage.** Planning, implementing and fixing agents decide reversible, low-risk choices themselves and record them with `relay_record_assumption`. For irreversible, security-relevant or contract-changing decisions they call `relay_ask_questions` (each question with why, options and a recommendation; the call is validated and ends the turn). Relay stores the questions, asks a human, and reruns the stage with the answer. A question from one target does not stop the others: that target waits, the rest carry on, and all questions are asked together at the end of the stage.
 - **Run context, not re-decided.** Every agent gets the run context built from config: the profile, its targets (repository, base and work branch, dependencies, checks, instructions, stretch), the stage flow and the policies. The clarifier does not ask what config already settles, and looks facts up instead of asking them.
 - **Procedure lives in the tools.** Prompts state the task; the decide-or-ask rule and what a review verdict needs are in the tool descriptions, which every agent with the tool sees the same way.
@@ -118,7 +118,7 @@ On Windows, Relay runs `az` through the Azure CLI's bundled Python directly, so 
 - **Agent questions.** The SDK's own ask-the-user tool is answered with the decide-or-ask rule; assumptions appear in the report.
 - **A fix never undoes the work.** Fix agents are told that a failure the change did not cause (network, missing tool, credentials, a broken check) is reported as a question, not fixed. If a fix still leaves no net change against the base commit, Relay discards it, restores the previous commit and stops fixing that target.
 - **Test guard.** A change that adds a test-disabling line (`[Ignore]`, `Skip =`, `@pytest.mark.skip`, `it.skip(` and similar) or deletes a test file fails verification like a failing check (the net change, limited to files the run's own commits touch, so upstream code a merge brings in does not count), and the fix agent is told to restore the test (`policies.test_guard`, regexes in `defaults.yaml`). If the fix cycles do not restore it, Relay asks a human; answering "allow" lets exactly those changes pass, anything else keeps them failing. Renamed or moved test files are not deletions.
-- **Outbound messages.** `Off`, `DraftOnly` (default) or `Send`. Drafts appear in the report.
+- **Outbound messages.** `DraftOnly` (default) drafts messages for people, such as the status update, into the report; `Off` writes none. Relay sends nothing itself (backlog).
 
 ## Stages
 
@@ -126,7 +126,7 @@ On Windows, Relay runs `az` through the Azure CLI's bundled Python directly, so 
 |---|---|---|---|
 | intake | connector / file | Reads the work item into run.json; picks a profile by type, tags and title | brief in run.json |
 | provision | git | Shared clone plus a worktree per run and target on its work branch, before clarify and plan so they can read each repository and its agent guidance; holds targets waiting on an outside event (`name@condition`) | worktrees |
-| clarify | read-only agent (grilling) | Asks you the open decisions a round at a time; nothing when the item is clear | decisions in run.json |
+| clarify (optional) | read-only agent (grilling) | Asks you the open decisions a round at a time; nothing when the item is clear | decisions in run.json |
 | plan | agent, then a read-only critic | Reads each target's agent guidance and the references the task names; plans with standards, release and compatibility impact, options and decisions, and input conflicts; assigns every deliverable. A separate critic reviews `plan.md`; blocking findings go back to the planner (up to `review_cycles`), and any still open go to a human. Proposes and provisions targets when the profile names none | `plan.md`, `deliverables/` |
 | implement | agent per target, in parallel | Changes and commits locally; never pushes. A target starts after the targets it `depends_on`, and reads their checkouts (read-only) | commits |
 | verify | commands, then a fix agent | Runs the test guard and each target's checks; on failure a fix agent gets the output (up to `fix_cycles`) | check logs |
@@ -146,8 +146,8 @@ On Windows, Relay runs `az` through the Azure CLI's bundled Python directly, so 
 | Config | Built-in defaults + one `relay.yaml` | More layers and files meant more to learn and maintain, for no gain at this stage |
 | Report | `report.md` rendered from `run.json` | One state file and one readable view; Markdown renders in VS Code, GitHub and ADO. HTML was dropped. |
 | Controller | In-process engine with `run.json` | No experimental dependencies. Copilot SDK Dynamic Workflows are a candidate durable runner later. |
-| Process skills | Phase 1: Superpowers plugin in Relay's profile only. Phase 2: a focused team-owned pack chosen by eval | Repositories supply domain skills; evidence (SkillsBench) favors small focused packs |
-| CLI surface | Two commands | Fewer commands and options, more adoption |
+| Process skills | Phase 1: Superpowers plugin and the grilling skill, fetched by `relay init` into Relay's profile and updated on every run of init; nothing third-party ships with Relay. Phase 2: a focused team-owned pack chosen by eval | Repositories supply domain skills; evidence (SkillsBench) favors small focused packs |
+| CLI surface | Small: two commands today, more only when a workflow needs one; sane defaults instead of flags | Fewer commands and options, more adoption |
 
 ## Design lineage
 

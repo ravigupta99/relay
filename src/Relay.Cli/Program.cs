@@ -13,7 +13,9 @@ public static class Program
 {
     private const string Usage = """
         relay init [--workspace DIR] [--artifacts DIR] [--config FILE]
-            Create or update relay.yaml, set up Relay's own Copilot profile, and check prerequisites.
+            Create or update relay.yaml, install or update Relay's own Copilot profile (plugins and skills), and check
+            prerequisites. Run it again at any time to update. Relay's state defaults to the folder of relay.yaml
+            (~/.relay): workspace (clones), runs (reports) and copilot-home.
 
         relay run WORK_ITEM [--profile NAME] [--until STAGE] [--approve STAGE[,STAGE]] [--config FILE]
             Run, or resume, a work item: an ADO work item id, a GitHub issue URL, or a markdown file.
@@ -40,7 +42,7 @@ public static class Program
                 _ => Fail(Usage),
             };
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or ArgumentException)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or ArgumentException or UnauthorizedAccessException)
         {
             return Fail(ex.Message);
         }
@@ -87,7 +89,11 @@ public static class Program
             ? new DeserializerBuilder().Build().Deserialize<Dictionary<string, object?>>(File.ReadAllText(configPath)) ?? []
             : new Dictionary<string, object?>();
         var changed = !File.Exists(configPath);
-        foreach (var key in new[] { "workspace", "artifacts" })
+
+        // Relay's state lives next to relay.yaml (by default ~/.relay), never in the Relay source checkout, so cleaning a
+        // clone cannot delete worktrees with work in progress or Relay's Copilot profile.
+        var home = Path.GetDirectoryName(Path.GetFullPath(configPath))!;
+        foreach (var (key, folder) in new[] { ("workspace", "workspace"), ("artifacts", "runs"), ("copilot_home", "copilot-home") })
         {
             if (options.TryGetValue(key, out var value))
             {
@@ -95,22 +101,15 @@ public static class Program
                 changed |= !string.Equals(yaml.GetValueOrDefault(key)?.ToString(), full, StringComparison.OrdinalIgnoreCase);
                 yaml[key] = full;
             }
-        }
-
-        if (!yaml.ContainsKey("workspace") || !yaml.ContainsKey("artifacts"))
-        {
-            return Fail("First-time setup needs --workspace DIR (where repositories are cloned) and --artifacts DIR (where run reports go).");
-        }
-
-        // Relay's own Copilot profile: per machine, unsynced, safe to delete.
-        if (yaml.TryAdd("copilot_home", Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "relay", "copilot-home")))
-        {
-            changed = true;
+            else
+            {
+                changed |= yaml.TryAdd(key, Path.Combine(home, folder));
+            }
         }
 
         if (changed)
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(configPath))!);
+            Directory.CreateDirectory(home);
             File.WriteAllText(configPath, "# Relay config. Any key in Relay's config/defaults.yaml can be overridden here.\n" + new SerializerBuilder().Build().Serialize(yaml));
         }
 
@@ -121,28 +120,59 @@ public static class Program
         Directory.CreateDirectory(config.CopilotHome!);
 
         var temp = RelayEngine.TempDirectory(config, "init");
-        var runner = new CommandRunner(temp);
-        var ok = true;
-        foreach (var (tool, arg) in new[] { ("git", "--version"), ("gh", "--version"), (OperatingSystem.IsWindows() ? "az.cmd" : "az", "version"), ("pwsh", "--version"), ("copilot", "--version") })
+        try
         {
-            var found = await TryAsync(runner, tool, [arg]).ConfigureAwait(false);
-            ok &= found;
-            Console.WriteLine($"  {(found ? "ok     " : "MISSING")} {tool}");
-        }
+            var runner = new CommandRunner(temp);
+            var ok = true;
+            foreach (var (tool, arg) in new[] { ("git", "--version"), ("gh", "--version"), (OperatingSystem.IsWindows() ? "az.cmd" : "az", "version"), ("pwsh", "--version"), ("copilot", "--version") })
+            {
+                var found = await TryAsync(runner, tool, [arg]).ConfigureAwait(false);
+                ok &= found;
+                Console.WriteLine($"  {(found ? "ok     " : "MISSING")} {tool}");
+            }
 
-        Console.WriteLine($"  {(await TryAsync(runner, "gh", ["auth", "status"]).ConfigureAwait(false) ? "ok     " : "CHECK  ")} gh signed in");
-        var env = new Dictionary<string, string> { ["COPILOT_HOME"] = config.CopilotHome! };
-        foreach (var plugin in config.Agent.Plugins)
+            Console.WriteLine($"  {(await TryAsync(runner, "gh", ["auth", "status"]).ConfigureAwait(false) ? "ok     " : "CHECK  ")} gh signed in");
+            var env = new Dictionary<string, string> { ["COPILOT_HOME"] = config.CopilotHome! };
+            foreach (var plugin in config.Agent.Plugins)
+            {
+                // Installing again fetches the latest version, so re-running init also updates every plugin.
+                await TryAsync(runner, "copilot", ["plugin", "marketplace", "add", plugin.Marketplace], env).ConfigureAwait(false);
+                var installed = await TryAsync(runner, "copilot", ["plugin", "install", plugin.Name], env).ConfigureAwait(false);
+                Console.WriteLine($"  {(installed ? "ok     " : "FAILED ")} plugin {plugin.Name}");
+                ok &= installed;
+            }
+
+            // Each skill is downloaded into a staging profile first and swapped in only on success, so a failed download keeps
+            // the previous version. Only the configured skills' folders are replaced; nothing else in the profile is touched.
+            var skillsFolder = Path.Combine(config.CopilotHome!, "skills");
+            for (var i = 0; i < config.Agent.Skills.Count; i++)
+            {
+                var skill = config.Agent.Skills[i];
+                var staging = Path.Combine(temp, $"skill-{i}");
+
+                // copilot refuses to overwrite a skill, so a staging folder left by an interrupted init must go first.
+                RelayEngine.TryDelete(staging);
+                var added = await TryAsync(runner, "copilot", ["skill", "add", skill], new() { ["COPILOT_HOME"] = staging }).ConfigureAwait(false)
+                    && Directory.Exists(Path.Combine(staging, "skills"));
+                if (added)
+                {
+                    foreach (var downloaded in Directory.GetDirectories(Path.Combine(staging, "skills")))
+                    {
+                        ReplaceFolder(downloaded, Path.Combine(skillsFolder, Path.GetFileName(downloaded)));
+                    }
+                }
+
+                Console.WriteLine($"  {(added ? "ok     " : "FAILED ")} skill {skill}");
+                ok &= added;
+            }
+
+            Console.WriteLine(ok ? "Relay is ready." : "Fix the items above, then run 'relay init' again.");
+            return ok ? 0 : 1;
+        }
+        finally
         {
-            await TryAsync(runner, "copilot", ["plugin", "marketplace", "add", plugin.Marketplace], env).ConfigureAwait(false);
-            var installed = await TryAsync(runner, "copilot", ["plugin", "install", plugin.Name], env).ConfigureAwait(false);
-            Console.WriteLine($"  {(installed ? "ok     " : "FAILED ")} plugin {plugin.Name}");
-            ok &= installed;
+            RelayEngine.TryDelete(temp);
         }
-
-        RelayEngine.TryDelete(temp);
-        Console.WriteLine(ok ? "Relay is ready." : "Fix the items above, then run 'relay init' again.");
-        return ok ? 0 : 1;
     }
 
     private static async Task<bool> TryAsync(CommandRunner runner, string tool, string[] args, Dictionary<string, string>? env = null)
@@ -155,6 +185,26 @@ public static class Program
         {
             return false;
         }
+    }
+
+    /// <summary>Copies next to the destination first (the staging folder may be on another drive), then swaps.</summary>
+    private static void ReplaceFolder(string source, string destination)
+    {
+        var incoming = destination + ".relay-new";
+        RelayEngine.TryDelete(incoming);
+        foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var target = Path.Combine(incoming, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.Copy(file, target);
+        }
+
+        if (Directory.Exists(destination))
+        {
+            Directory.Delete(destination, recursive: true);
+        }
+
+        Directory.Move(incoming, destination);
     }
 
     private static Dictionary<string, string> ParseOptions(string[] args, out List<string> positional)

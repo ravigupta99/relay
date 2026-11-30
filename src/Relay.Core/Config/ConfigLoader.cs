@@ -1,3 +1,4 @@
+using YamlDotNet.Core;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
@@ -30,18 +31,55 @@ public static class ConfigLoader
     {
         ArgumentNullException.ThrowIfNull(files);
         var merged = new Dictionary<object, object?>();
-        foreach (var file in files.Where(File.Exists))
+        var paths = files.Where(File.Exists).ToList();
+        foreach (var file in paths)
         {
-            if (Reader.Deserialize<object?>(File.ReadAllText(file)) is Dictionary<object, object?> layer)
+            object? layer;
+            try
             {
-                Merge(merged, layer);
+                layer = Reader.Deserialize<object?>(File.ReadAllText(file));
+            }
+            catch (YamlException ex)
+            {
+                throw new InvalidOperationException($"{file} is not valid YAML: {ex.Message}", ex);
+            }
+
+            if (layer is Dictionary<object, object?> map)
+            {
+                if (map.TryGetValue("stages", out var stages) && stages is List<object?>)
+                {
+                    throw new InvalidOperationException(
+                        $"{file}: 'stages' is now a map of stage id to settings (enabled, approval, with), not a list. "
+                        + "Stages always run in Relay's order; see config/defaults.yaml.");
+                }
+
+                Merge(merged, map);
             }
         }
 
-        var config = Reader.Deserialize<RelayConfig>(Writer.Serialize(merged)) ?? new RelayConfig();
+        RelayConfig config;
+        try
+        {
+            config = Reader.Deserialize<RelayConfig>(Writer.Serialize(merged)) ?? new RelayConfig();
+        }
+        catch (YamlException ex)
+        {
+            throw new InvalidOperationException(
+                $"Invalid Relay config ({string.Join(", ", paths)}): {(ex.InnerException ?? ex).Message} Compare with config/defaults.yaml.", ex);
+        }
+
+        // YamlDotNet replaces the dictionaries and drops their case-insensitive comparers, so rebuild them.
+        config.Profiles = new(config.Profiles, StringComparer.OrdinalIgnoreCase);
         foreach (var (name, profile) in config.Profiles)
         {
             profile.Name = name;
+        }
+
+        config.Stages = config.Stages.ToDictionary(p => p.Key, p => p.Value ?? new StageDefinition(), StringComparer.OrdinalIgnoreCase);
+        foreach (var (id, stage) in config.Stages)
+        {
+            stage.Id = id;
+            stage.With = new(stage.With, StringComparer.OrdinalIgnoreCase);
         }
 
         return config;
@@ -49,11 +87,19 @@ public static class ConfigLoader
 
     private static void Merge(Dictionary<object, object?> target, Dictionary<object, object?> source)
     {
-        foreach (var (key, value) in source)
+        foreach (var (sourceKey, value) in source)
         {
-            if (value is Dictionary<object, object?> sourceMap
-                && target.TryGetValue(key, out var existing)
-                && existing is Dictionary<object, object?> targetMap)
+            // Keys match case-insensitively, like the config they bind to; the earlier layer's spelling is kept.
+            var key = target.Keys.FirstOrDefault(k => string.Equals(k.ToString(), sourceKey.ToString(), StringComparison.OrdinalIgnoreCase)) ?? sourceKey;
+            var existing = target.GetValueOrDefault(key);
+
+            // An empty entry such as "clarify:" keeps the defaults instead of erasing them.
+            if (value is null && existing is Dictionary<object, object?>)
+            {
+                continue;
+            }
+
+            if (value is Dictionary<object, object?> sourceMap && existing is Dictionary<object, object?> targetMap)
             {
                 Merge(targetMap, sourceMap);
             }

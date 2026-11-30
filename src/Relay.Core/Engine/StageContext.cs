@@ -17,8 +17,8 @@ public sealed record StageResult(bool Succeeded, string Summary, IReadOnlyList<s
 }
 
 /// <summary>
-/// One step of the pipeline. To add a stage: implement this, add it to BuiltInStages, and list its id in
-/// config/defaults.yaml. Stages must be safe to re-run after a crash (check state before doing work again).
+/// One step of the pipeline. To add a stage: implement this, add it to BuiltInStages at its place in the order, and
+/// give it an entry in config/defaults.yaml. Stages must be safe to re-run after a crash (check state before doing work again).
 /// </summary>
 public interface IStage
 {
@@ -53,6 +53,9 @@ public sealed class StageContext
 
     /// <summary>Targets from the profile, or from the plan when the profile names none.</summary>
     public required IReadOnlyList<TargetDefinition> Targets { get; init; }
+
+    /// <summary>The enabled stages of this run, in the order they run.</summary>
+    public required IReadOnlyList<StageDefinition> Pipeline { get; init; }
     public required StageDefinition Stage { get; init; }
     public required Action<string> Log { get; init; }
 
@@ -62,7 +65,7 @@ public sealed class StageContext
     public string PlanFile => Path.Combine(RunDirectory, "plan.md");
     public string LogsDirectory => Path.Combine(RunDirectory, "logs");
     public TimeSpan AgentTimeout => TimeSpan.FromMinutes(Config.Limits.AgentTimeoutMinutes);
-    public bool ReviewConfigured => Config.Stages.Any(s => s.Id == "review");
+    public bool ReviewConfigured => Pipeline.Any(s => s.Id == "review");
 
     /// <summary>Saves run.json. Holds the state lock so parallel targets cannot change the state mid-write.</summary>
     public void Save()

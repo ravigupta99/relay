@@ -1,24 +1,27 @@
 # Relay built-in defaults. Your relay.yaml overrides any key it sets (maps merge, lists replace).
 
+# Stages always run in this order. Set `enabled: false` to skip one, or `enabled: true` to turn on an optional one,
+# for example in relay.yaml:   stages: { clarify: { enabled: true } }
 stages:
-  - id: intake       # read the work item, pick a profile
-  - id: provision    # git: clone and branch each target, so clarify and plan can read the repositories and their guidance
-  - id: clarify      # agent (read-only): grills you on open decisions, a round at a time; asks nothing when the item is clear
+  intake: {}         # read the work item, pick a profile
+  provision: {}      # git: clone and branch each target, so clarify and plan can read the repositories and their guidance
+  clarify:           # optional, off by default: an agent grills you on open decisions before planning
+    enabled: false
     with: { max_rounds: "3" }
-  - id: plan         # agent: researches standards and plans; a read-only critic reviews plan.md; proposes targets when the profile names none
+  plan:              # agent: researches standards and plans; a read-only critic reviews plan.md; proposes targets when the profile names none
     with: { review_cycles: "1" }
-  - id: implement    # agents: one per target, in parallel, inside its checkout
-  - id: verify       # run each target's checks; bounded fix loop
+  implement: {}      # agents: one per target, in parallel, inside its checkout
+  verify:            # run each target's checks; bounded fix loop
     with: { fix_cycles: "2" }
-  - id: review       # rubber duck: a separate read-only reviewer; blocking findings go back for a fix
+  review:            # rubber duck: a separate read-only reviewer; blocking findings go back for a fix
     with: { review_cycles: "1" }
-  - id: publish      # human approval, then push and open or update the PR
+  publish:           # human approval, then push and open or update the PR
     approval: true
-  - id: ci           # watch PR checks; bounded fix loop
-  - id: wrapup       # stakeholder update, drafted per policy
+  ci: {}             # watch PR checks; bounded fix loop
+  wrapup: {}         # stakeholder update, drafted into the report
 
 policies:
-  outbound_messages: DraftOnly
+  outbound_messages: DraftOnly   # DraftOnly: messages for people are drafted into the report; Off: none are written
   push_allow: ["relay/*"]
   # Regexes for shell commands agents may never run. A list in relay.yaml replaces this one, so copy it when adding.
   denied_commands:
@@ -50,9 +53,13 @@ limits:
   max_ci_cycles: 3
 
 agent:
+  # External process skills. 'relay init' installs them into Relay's own Copilot profile (copilot_home) and updates
+  # them to the latest upstream version every time it runs. Nothing here ships with Relay.
   plugins:
     - marketplace: obra/superpowers-marketplace
       name: superpowers@superpowers-marketplace
+  skills:
+    - https://raw.githubusercontent.com/mattpocock/skills/main/skills/productivity/grilling/SKILL.md   # used by clarify
 
 profiles:
   default:

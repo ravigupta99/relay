@@ -62,12 +62,11 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
             options.Tools = new SessionToolOptions { Definitions = [.. tools] };
         }
 
-        // Skill loading is off unless enabled: the repository's own skills, the plugins in Relay's profile, and the
-        // skill folders a stage passes (for example grilling for clarify).
-        options.Skills = new SessionSkillOptions { Enabled = true, Directories = [.. request.SkillDirectories.Where(Directory.Exists)] };
-
-        // Plugins installed in Relay's own profile by 'relay init' (config discovery stays off, so nothing from the
-        // developer's environment is picked up).
+        // Skill loading is off unless enabled. Config discovery stays off, so nothing from the developer's environment is
+        // picked up: sessions get the skills and plugins 'relay init' installed in Relay's own profile, plus the skill
+        // folders a stage passes (the target repositories' own skills).
+        var profileSkills = _configDirectory is null ? [] : new[] { Path.Combine(_configDirectory, "skills") };
+        options.Skills = new SessionSkillOptions { Enabled = true, Directories = [.. request.SkillDirectories.Concat(profileSkills).Where(Directory.Exists)] };
         var plugins = InstalledPlugins(_configDirectory);
         if (plugins.Count > 0)
         {

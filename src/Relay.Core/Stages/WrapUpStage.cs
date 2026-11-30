@@ -41,9 +41,7 @@ public sealed class WrapUpStage : IStage
             Remaining human steps: code review and merge by the owning team.
             """;
         context.Save();
-        return StageResult.Ok(outbound == OutboundMessages.Send
-            ? "status update drafted (sending is not built yet)"
-            : "status update drafted in the report");
+        return StageResult.Ok("status update drafted in the report");
     }
 
     /// <summary>A worktree whose commit is pushed and that has no local changes is no longer needed; its branch stays.</summary>
