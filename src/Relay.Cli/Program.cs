@@ -115,6 +115,11 @@ public static class Program
         Console.WriteLine($"Config: {configPath}");
         var config = ConfigLoader.Load(configPath);
         Directory.CreateDirectory(config.Workspace);
+        if (WorkspaceFence.Write(config.Workspace, Path.GetDirectoryName(ConfigLoader.LocalStateDirectory())!))
+        {
+            Console.WriteLine("  ok      workspace fenced from Relay's own build settings");
+        }
+
         Directory.CreateDirectory(config.Artifacts);
         Directory.CreateDirectory(config.CopilotHome!);
 

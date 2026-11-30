@@ -30,7 +30,7 @@ Ordered by return on investment within each phase; numbers are stable ids, not r
 | Rubber-duck review | Separate read-only reviewer after verify (edits and non-read-only commands rejected; any change discarded); bounded fix loop |
 | Commands before agents | Work items, git, PRs, checks and CI failure logs are fetched by commands; agents get the results |
 | Isolated Copilot profile | Inherited `COPILOT_*` variables cleared; config discovery off; `relay init` installs and updates the Superpowers plugin and the grilling skill there, nothing third-party ships with Relay |
-| Relay home | All state in `.local/` in the Relay clone (git-ignored): relay.yaml, workspace, runs, copilot-home; a deliberate choice, documented in DESIGN principle 6 |
+| Relay home | All state in `.local/` in the Relay clone (git-ignored): relay.yaml, workspace, runs, copilot-home; a deliberate choice, documented in DESIGN principle 6; the workspace is fenced from Relay's own build settings |
 | Small footprint | Run folder holds `report.md`, `run.json`, `plan.md`, `logs/`; scratch files are local and deleted per invocation |
 | Tests | End-to-end pipeline tests (real git, local remote, scripted agent and human): questions, approval, resume, worktrees; a review fix that breaks checks is never published. Policy test. Opt-in live connector tests |
 
