@@ -20,6 +20,9 @@ Backlog: [docs/BACKLOG.md](docs/BACKLOG.md).
   format data into strings and parse it back.
 - Comment intent that the code cannot show; do not narrate what it does.
 - Prefer the platform and framework over custom code.
+- Relay has no released versions. Do not add backward-compatibility code (migration messages, legacy enum values,
+  readers for old `relay.yaml` or `run.json` shapes, deprecated flags): break config, `run.json` and CLI contracts
+  whenever that makes Relay better, and update the docs in the same change.
 
 ## Tests
 

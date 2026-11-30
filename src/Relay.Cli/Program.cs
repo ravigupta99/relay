@@ -53,7 +53,7 @@ public static class Program
                 _ => Fail(Usage),
             };
         }
-        catch (Exception ex) when (ex is InvalidOperationException or IOException or ArgumentException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is InvalidOperationException or IOException or ArgumentException or UnauthorizedAccessException or System.Text.Json.JsonException)
         {
             return Fail(ex.Message);
         }

@@ -63,13 +63,6 @@ public static class ConfigLoader
 
             if (layer is Dictionary<object, object?> map)
             {
-                if (map.TryGetValue("stages", out var stages) && stages is List<object?>)
-                {
-                    throw new InvalidOperationException(
-                        $"{file}: 'stages' is now a map of stage id to settings (enabled, with), not a list. "
-                        + "Stages always run in Relay's order; see config/defaults.yaml.");
-                }
-
                 Merge(merged, map);
             }
         }

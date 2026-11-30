@@ -82,9 +82,6 @@ public enum RunStatus
     /// <summary>Stopped on request (--until); the next run continues.</summary>
     Paused,
 
-    /// <summary>Runs saved before Relay dropped its approval gate only; resuming one continues normally.</summary>
-    AwaitingApproval,
-
     /// <summary>Waiting for a human to answer the open questions; the next run asks them.</summary>
     AwaitingAnswers,
     Succeeded,
