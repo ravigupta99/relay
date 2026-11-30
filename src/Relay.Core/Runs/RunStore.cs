@@ -44,7 +44,19 @@ public sealed class RunStore
     public RunState? TryLoad(string runId)
     {
         var path = Path.Combine(RunDirectory(runId), "run.json");
-        return File.Exists(path) ? JsonSerializer.Deserialize<RunState>(File.ReadAllText(path), Json) : null;
+        if (!File.Exists(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<RunState>(File.ReadAllText(path), Json);
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"{path} cannot be read by this version of Relay ({ex.Message}). Move the run folder aside to start the work item fresh.", ex);
+        }
     }
 
     public void Save(RunState state)

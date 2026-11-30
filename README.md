@@ -1,6 +1,6 @@
 # Relay
 
-Relay is an autonomous SDLC engine for GitHub Copilot. Hand it a work item and it plans (optionally asking you first what is ambiguous), works each repository with an isolated Copilot agent in its own git worktree, verifies with real checks, has a second agent review the change, publishes a pull request after your approval, keeps CI green, and writes a report of everything it did. Humans answer, approve and merge. Azure DevOps and GitHub are both supported.
+Relay is an autonomous SDLC engine for GitHub Copilot. Hand it a work item and it asks you what is ambiguous, plans against the repositories themselves, works each repository with an isolated Copilot agent in its own git worktree, verifies with real checks, has a second agent review the change, opens a draft pull request, keeps CI green, and writes a report of everything it did. Humans answer questions, review the pull requests and merge them. Azure DevOps and GitHub are both supported.
 
 ## Install
 
@@ -16,17 +16,17 @@ dotnet run --project src/Relay.Cli -- init
 
 Relay keeps all its state in `.local/` inside this clone (git-ignored): `relay.yaml`, `workspace/` (repository clones and per-run worktrees), `runs/` (run reports) and `copilot-home/` (Relay's Copilot profile, separate from yours). This is deliberate: you run Relay from your clone, so everything it creates sits in one place next to the code rather than in another folder in your user profile, and deleting `.local/` removes it all. The same choice means `git clean -x` in this clone deletes Relay's worktrees, including unpublished work. Put the workspace on a larger disk with `--workspace DIR`; `--artifacts DIR` moves the run reports.
 
-## Two commands
+## Commands
 
 ```text
 relay init [--workspace DIR] [--artifacts DIR] [--config FILE]
-relay run  <ADO work item id | GitHub issue URL | file.md> [--profile NAME] [--until STAGE] [--approve STAGE] [--config FILE]
+relay run  <ADO work item id | GitHub issue URL | file.md> [--profile NAME] [--until STAGE] [--accept-recommendations] [--config FILE]
 ```
 
 Running `relay run` again on the same work item resumes it: finished stages are skipped and nothing is pushed twice.
 
-- `--approve publish` pre-approves publishing; otherwise Relay asks in the terminal.
-- `--approve clarify` accepts the clarifying agent's recommended answers when nobody is at the terminal. Otherwise the run stops with the questions at the top of `report.md`, and the next `relay run` asks them.
+- Relay opens a draft PR per repository once its checks and review pass, with no approval step in Relay: you review the PR, your team approves it, and branch policies gate the merge. The PR links are printed at the end and listed under **Next steps for you** at the top of `report.md`.
+- `--accept-recommendations` accepts the clarifying agent's recommended answers when nobody is at the terminal. Otherwise the run stops with the questions at the top of `report.md`, and the next `relay run` asks them.
 
 ## One config file
 
@@ -51,7 +51,7 @@ Task types (profiles) go there too; see [examples/profile.yaml](examples/profile
 
 ## Stages
 
-`intake → provision → clarify → plan → implement → verify → review → publish (approval) → ci → wrapup`
+`intake → provision → clarify → plan → implement → verify → review → publish → ci → wrapup`
 
 Plain commands (git, the checks, and the Azure DevOps and GitHub connectors over `az` and `gh`) do everything that does not need judgment: work items, PRs, CI status and failure logs, pipeline runs. Agents only clarify, plan, implement, review and fix. Agents decide small, reversible choices themselves and record them; irreversible, security or contract decisions come to you. See [docs/DESIGN.md](docs/DESIGN.md) for how and why, and [docs/BACKLOG.md](docs/BACKLOG.md) for what is next.
 

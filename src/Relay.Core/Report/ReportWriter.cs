@@ -32,10 +32,16 @@ public static class ReportWriter
             sb.AppendLine().AppendLine(Inv($"> {state.Message}"));
         }
 
+        var nextSteps = NextSteps(state);
+        if (nextSteps.Count > 0)
+        {
+            sb.AppendLine().AppendLine("## Next steps for you").AppendLine();
+            nextSteps.ForEach(s => sb.AppendLine("- " + s));
+        }
+
         if (state.OpenQuestions.Count > 0)
         {
             sb.AppendLine().AppendLine("## Questions for you").AppendLine();
-            sb.AppendLine("Run `relay run` on this work item again to answer them.").AppendLine();
             for (var i = 0; i < state.OpenQuestions.Count; i++)
             {
                 var q = state.OpenQuestions[i];
@@ -123,6 +129,44 @@ public static class ReportWriter
         return sb.ToString();
     }
 
+    /// <summary>Everything the run needs from a person, in the order to do it; the details are in the sections below.</summary>
+    private static List<string> NextSteps(RunState state)
+    {
+        var steps = new List<string>();
+        var rerun = Inv($"`relay run {state.WorkItem}`");
+        if (state.OpenQuestions.Count > 0)
+        {
+            steps.Add(Inv($"Answer {state.OpenQuestions.Count} question(s) (below): run {rerun} again and it asks them."));
+        }
+
+        if (state.Status == RunStatus.Failed)
+        {
+            steps.Add(Inv($"Fix what stopped the run (above), then run {rerun} again; it resumes where it stopped."));
+        }
+
+        foreach (var t in state.Targets.Where(t => t.PullRequest is not null))
+        {
+            steps.Add(Inv($"Review `{t.Id}`'s draft pull request and merge it with your team: {t.PullRequest}{(t.PullRequestState is null ? "" : $" ({t.PullRequestState})")}"));
+        }
+
+        foreach (var t in state.Targets.Where(t => t.Status == StepStatus.Failed))
+        {
+            steps.Add(Inv($"`{t.Id}` failed: {Cell(t.Note)}"));
+        }
+
+        if (state.Assumptions.Count > 0)
+        {
+            steps.Add(Inv($"Check the {state.Assumptions.Count} assumption(s) agents made instead of asking (below); correct any you disagree with in review."));
+        }
+
+        if (state.Drafts.Count > 0)
+        {
+            steps.Add(Inv($"Send the drafted message(s) if useful (below): {string.Join(", ", state.Drafts.Keys)}."));
+        }
+
+        return steps;
+    }
+
     private static string Flow(RunState state)
     {
         var sb = new StringBuilder("flowchart LR\n");
@@ -167,7 +211,6 @@ public static class ReportWriter
     {
         RunStatus.Succeeded => "✅",
         RunStatus.Failed => "❌",
-        RunStatus.AwaitingApproval => "✋",
         RunStatus.AwaitingAnswers => "❓",
         RunStatus.Paused => "⏸️",
         _ => "⏳",

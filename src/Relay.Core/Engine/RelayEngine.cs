@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using Relay.Core.Agents;
 using Relay.Core.Config;
 using Relay.Core.Process;
@@ -21,8 +19,8 @@ public sealed class RunOptions
 
 /// <summary>
 /// Runs the enabled stages in Relay's order. After every step it saves run.json, so a crashed or stopped run
-/// resumes where it left off: stages that succeeded are skipped, failed ones are retried. Approval stages
-/// run only after a human approves the exact commits they will publish.
+/// resumes where it left off: stages that succeeded are skipped, failed ones are retried. No stage waits for an
+/// approval: Relay opens the PR, and merging it stays with people and the repository's branch policies.
 /// </summary>
 public sealed class RelayEngine
 {
@@ -134,18 +132,11 @@ public sealed class RelayEngine
                     Config = _config, State = state, Store = store, RunDirectory = runDirectory, TempDirectory = tempDirectory,
                     Policy = policy, Agent = _agent, Commands = commands, Targets = ResolveTargets(state),
                     Pipeline = definitions, Stage = definition, Log = _log,
-                    ApproveAsync = (approval, ct) => ApproveAsync(approval, context!, ct),
                 };
 
                 if (!await AnswerOpenQuestionsAsync(context, cancellationToken).ConfigureAwait(false))
                 {
                     Stop(state, RunStatus.AwaitingAnswers, "Waiting for answers to the questions at the top of report.md. Run again to answer them.");
-                    return;
-                }
-
-                if (definition.Approval && !await ApproveAsync(stage.Id, context, cancellationToken).ConfigureAwait(false))
-                {
-                    Stop(state, RunStatus.AwaitingApproval, $"Waiting for approval at '{stage.Id}'. Run again to be asked, or pass --approve {stage.Id}.");
                     return;
                 }
 
@@ -231,33 +222,6 @@ public sealed class RelayEngine
         return result;
     }
 
-    private async Task<bool> ApproveAsync(string approval, StageContext context, CancellationToken cancellationToken)
-    {
-        var state = context.State;
-        var scope = ApprovalScope(approval, state);
-        if (state.Approvals.Any(a => a.Stage == approval && a.ScopeHash == scope))
-        {
-            return true;
-        }
-
-        var description = $"'{approval}' for work item {state.WorkItem}. Report: {Path.Combine(context.RunDirectory, "report.md")}. Commits: " +
-            string.Join(", ", state.Targets.Where(t => t.HeadCommit is { Length: >= 8 }).Select(t => $"{t.Id}@{t.HeadCommit![..8]}"));
-        var asked = DateTimeOffset.UtcNow;
-        if (!await _human.ApproveAsync(approval, description, cancellationToken).ConfigureAwait(false))
-        {
-            return false;
-        }
-
-        state.Approvals.Add(new Approval { Stage = approval, ScopeHash = scope, At = DateTimeOffset.UtcNow, By = Environment.UserName });
-        state.HumanTouches.Add(new HumanTouch
-        {
-            At = DateTimeOffset.UtcNow, Kind = "approval", Detail = $"Approved '{approval}'",
-            Minutes = Math.Max(0.5, (DateTimeOffset.UtcNow - asked).TotalMinutes),
-        });
-        context.Save();
-        return true;
-    }
-
     /// <summary>Asks a human every open question at once and records the answers as decisions. False when nobody answered.</summary>
     private async Task<bool> AnswerOpenQuestionsAsync(StageContext context, CancellationToken cancellationToken)
     {
@@ -294,13 +258,6 @@ public sealed class RelayEngine
         state.OpenQuestions.Clear();
         context.Save();
         return true;
-    }
-
-    /// <summary>An approval covers one stage and the exact commits of every target.</summary>
-    private static string ApprovalScope(string stageId, RunState state)
-    {
-        var material = stageId + "|" + string.Join("|", state.Targets.OrderBy(t => t.Id, StringComparer.Ordinal).Select(t => $"{t.Id}:{t.HeadCommit}"));
-        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material)))[..16];
     }
 
     private IReadOnlyList<TargetDefinition> ResolveTargets(RunState state)

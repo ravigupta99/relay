@@ -42,7 +42,7 @@ internal static class Prompts
         are open, call {RelayToolbox.AskQuestionsName} once with all of them. If none are, do not call it.
         """;
 
-    public static string Plan(StageContext context, bool proposeTargets, string? critique = null) => $"""
+    public static string Plan(StageContext context, bool proposeTargets, string? revise = null) => $"""
         You are Relay's planning agent. {Unattended} Research what you need (checkouts under {context.Config.Workspace},
         git, gh and az read-only, the references the work item and instructions name); do not modify any repository.
         Plan like a principal engineer: the plan is only as good as its reasoning about the rules that govern the change.
@@ -70,8 +70,18 @@ internal static class Prompts
         8. Dependency order and anything that must wait, with the reason.
         9. Risks and steps that need humans (reviews, approvals). Do not attempt them.
         {(proposeTargets ? $"Then call {RelayToolbox.ProposeTargetsName} with the targets this work needs." : "")}
-        {(critique is null ? "" : $"\nA reviewer found these problems in the current plan. Revise {context.PlanFile} to resolve every one:\n{critique}\n")}
+        {(revise is null ? "" : "\n" + revise + "\n")}
         Keep the plan concise and actionable. Finish by replying with a 3-line summary.
+        """;
+
+    public static string PlanCritique(StageContext context, string findings) =>
+        $"A reviewer found these problems in the current plan. Revise {context.PlanFile} to resolve every one:\n{findings}";
+
+    public static string PlanAgainstCheckouts(IReadOnlyList<string> targets) => $"""
+        Relay has now cloned the targets you proposed ({string.Join(", ", targets)}); their checkouts are listed in the run
+        context above. Your plan was written before you could read them. Read each one now: its agent guidance (the files
+        listed above, and its skills), its build and test setup, and the code the work touches. Then revise the plan
+        and the targets wherever the repositories show something the plan assumed or missed.
         """;
 
     public static string PlanReview(StageContext context) => $"""
@@ -164,8 +174,8 @@ internal static class Prompts
         var profile = context.State.Profile ?? "default";
         var description = context.Config.Profiles.GetValueOrDefault(profile)?.Description;
         sb.AppendLine($"- Run {context.State.RunId}, profile '{profile}'{(string.IsNullOrWhiteSpace(description) ? "" : ": " + description)}");
-        sb.AppendLine($"- Stages, in order: {string.Join(" -> ", context.Pipeline.Select(s => s.Approval ? $"{s.Id} (after human approval)" : s.Id))}. Current stage: {context.Stage.Id}.");
-        sb.AppendLine($"- Relay clones each target under {context.Config.Workspace} and gives it its own worktree and branch. Agents never push, open or edit pull requests, or message people; Relay publishes after checks, review and human approval.");
+        sb.AppendLine($"- Stages, in order: {string.Join(" -> ", context.Pipeline.Select(s => s.Id))}. Current stage: {context.Stage.Id}.");
+        sb.AppendLine($"- Relay clones each target under {context.Config.Workspace} and gives it its own worktree and branch. Agents never push, open or edit pull requests, or message people; after checks and review Relay pushes and opens a draft pull request, which people review and merge.");
         sb.AppendLine($"- Relay may push only to branches matching: {string.Join(", ", context.Config.Policies.PushAllow.DefaultIfEmpty("(none)"))}. Messages to people: {context.Config.Policies.OutboundMessages}.");
         var taskInstructions = context.Config.Profiles.GetValueOrDefault(profile)?.Instructions;
         if (!string.IsNullOrWhiteSpace(taskInstructions))

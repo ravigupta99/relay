@@ -75,7 +75,7 @@ internal sealed class RelayToolbox
         {
             result.Add(Define(ProposeTargets, ProposeTargetsName, terminal: false, $"""
                 Name the repositories (targets) this work needs. Relay clones each one, gives it its own branch, worktree
-                and agent, runs its checks, has it reviewed, and publishes only after a human approves. Relay runs each
+                and agent, runs its checks, has it reviewed, and opens a draft pull request for people to review. Relay runs each
                 check command as-is with {Shell} in the target checkout, so write it for that shell. Prefer the
                 repository's own build and test commands; for criteria tests cannot cover, write a short deterministic check.
                 """));

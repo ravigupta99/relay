@@ -11,16 +11,21 @@ namespace Relay.Cli;
 /// <summary>Relay has two commands: 'init' (one-time setup) and 'run' (start or resume a work item).</summary>
 public static class Program
 {
+    /// <summary>The one option without a value.</summary>
+    private const string AcceptRecommendations = "accept-recommendations";
+
+    private static readonly string[] KnownOptions = ["config", "workspace", "artifacts", "profile", "until", AcceptRecommendations];
+
     private const string Usage = """
         relay init [--workspace DIR] [--artifacts DIR] [--config FILE]
             Create or update relay.yaml, install or update Relay's own Copilot profile (plugins and skills), and check
             prerequisites. Run it again at any time to update. Relay's state defaults to .local in this clone:
             relay.yaml, workspace (clones), runs (reports) and copilot-home.
 
-        relay run WORK_ITEM [--profile NAME] [--until STAGE] [--approve STAGE[,STAGE]] [--config FILE]
+        relay run WORK_ITEM [--profile NAME] [--until STAGE] [--accept-recommendations] [--config FILE]
             Run, or resume, a work item: an ADO work item id, a GitHub issue URL, or a markdown file.
-            --approve publish pre-approves publishing; --approve clarify accepts the clarifying agent's
-            recommendations when nobody is at the terminal.
+            Relay opens a draft PR per repository once its checks and review pass; people review and merge it.
+            --accept-recommendations accepts the clarifying agent's recommended answers when nobody is at the terminal.
         """;
 
     public static async Task<int> Main(string[] args)
@@ -32,6 +37,12 @@ public static class Program
         }
 
         var options = ParseOptions(args.Skip(1).ToArray(), out var positional);
+        var unknown = options.Keys.Except(KnownOptions, StringComparer.OrdinalIgnoreCase).ToList();
+        if (unknown.Count > 0)
+        {
+            return Fail($"Unknown option(s): {string.Join(", ", unknown.Select(o => "--" + o))}.\n\n{Usage}");
+        }
+
         var configPath = ConfigLoader.UserConfigPath(options.GetValueOrDefault("config"));
         try
         {
@@ -56,11 +67,9 @@ public static class Program
         }
 
         var config = ConfigLoader.Load(configPath);
-        var approved = options.TryGetValue("approve", out var list)
-            ? list.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.OrdinalIgnoreCase)
-            : [];
+        var acceptRecommendations = options.ContainsKey(AcceptRecommendations);
         await using var agent = new CopilotAgentRunner(new PolicyEngine(config.Policies), config.Agent, config.CopilotHome);
-        var engine = new RelayEngine(config, BuiltInStages.All(), agent, new ConsoleHuman(approved), Log);
+        var engine = new RelayEngine(config, BuiltInStages.All(), agent, new ConsoleHuman(acceptRecommendations), Log);
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
 
@@ -74,10 +83,15 @@ public static class Program
         Console.WriteLine();
         Console.WriteLine($"Status: {state.Status}{(state.Message is null ? "" : " - " + state.Message)}");
         Console.WriteLine($"Report: {Path.Combine(new RunStore(config.Artifacts).RunDirectory(state.RunId), "report.md")}");
+        foreach (var target in state.Targets.Where(t => t.PullRequest is not null))
+        {
+            Console.WriteLine($"PR ({target.Id}): {target.PullRequest}");
+        }
+
         return state.Status switch
         {
             RunStatus.Succeeded or RunStatus.Paused => 0,
-            RunStatus.AwaitingApproval or RunStatus.AwaitingAnswers => 2,
+            RunStatus.AwaitingAnswers => 2,
             _ => 1,
         };
     }
@@ -217,7 +231,11 @@ public static class Program
         positional = [];
         for (var i = 0; i < args.Length; i++)
         {
-            if (args[i].StartsWith("--", StringComparison.Ordinal) && i + 1 < args.Length)
+            if (args[i] == "--" + AcceptRecommendations)
+            {
+                options[AcceptRecommendations] = "true";
+            }
+            else if (args[i].StartsWith("--", StringComparison.Ordinal) && i + 1 < args.Length)
             {
                 options[args[i][2..]] = args[++i];
             }
@@ -240,35 +258,17 @@ public static class Program
 }
 
 /// <summary>
-/// The console as the human in the loop. Approves stages passed with --approve, otherwise asks; answers questions
-/// interactively (Enter accepts the recommendation). Unattended, it declines and leaves questions open, except that
-/// --approve clarify accepts the clarifying agent's recommendations. Mid-run questions always wait for a person.
+/// The console as the human in the loop: answers questions interactively (Enter accepts the recommendation).
+/// Unattended, it leaves questions open, except that --accept-recommendations accepts the clarifying agent's
+/// recommendations. Mid-run questions always wait for a person.
 /// </summary>
-internal sealed class ConsoleHuman(HashSet<string> preApproved) : IHuman
+internal sealed class ConsoleHuman(bool acceptRecommendations) : IHuman
 {
-    public Task<bool> ApproveAsync(string stage, string description, CancellationToken cancellationToken)
-    {
-        if (preApproved.Contains(stage))
-        {
-            return Task.FromResult(true);
-        }
-
-        if (Console.IsInputRedirected)
-        {
-            return Task.FromResult(false);
-        }
-
-        Console.WriteLine();
-        Console.WriteLine($"Approval needed: {description}");
-        Console.Write($"Approve '{stage}'? [y/N] ");
-        return Task.FromResult(string.Equals(Console.ReadLine()?.Trim(), "y", StringComparison.OrdinalIgnoreCase));
-    }
-
     public Task<IReadOnlyList<Decision>?> AnswerAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken)
     {
         if (Console.IsInputRedirected)
         {
-            IReadOnlyList<Decision>? accepted = preApproved.Contains("clarify") && questions.All(q => q.Stage == "clarify")
+            IReadOnlyList<Decision>? accepted = acceptRecommendations && questions.All(q => q.Stage == "clarify")
                 ? questions.Select(q => new Decision { Stage = q.Stage, Question = q.Text, Answer = q.Recommendation ?? "(no recommendation)", By = "recommendation" }).ToList()
                 : null;
             return Task.FromResult(accepted);

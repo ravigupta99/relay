@@ -33,10 +33,10 @@ public sealed partial class PolicyEngine(Policies policies)
             }
         }
 
-        // Only Relay pushes, and only after verification and approval. Merging is always a human decision.
+        // Only Relay pushes, and only commits that passed the checks and review. Merging is always a human decision.
         if (GitPush().IsMatch(commandText))
         {
-            return PolicyDecision.Deny("agents may not push; Relay publishes after verification and approval");
+            return PolicyDecision.Deny("agents may not push; Relay publishes after the checks and review pass");
         }
 
         if (PrMerge().IsMatch(commandText))

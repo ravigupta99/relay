@@ -7,12 +7,11 @@ using Relay.Core.Runs;
 namespace Relay.Core.Engine;
 
 /// <summary>Outcome of one stage. Evidence files must exist, or the engine fails the stage.</summary>
-/// <param name="Pause">Set when the stage stopped for a human (approval or answers); the stage runs again afterwards.</param>
+/// <param name="Pause">Set when the stage stopped for answers from a human; the stage runs again afterwards.</param>
 public sealed record StageResult(bool Succeeded, string Summary, IReadOnlyList<string> Evidence, RunStatus? Pause = null)
 {
     public static StageResult Ok(string summary, params string[] evidence) => new(true, summary, evidence);
     public static StageResult Fail(string summary, params string[] evidence) => new(false, summary, evidence);
-    public static StageResult WaitForApproval(string summary) => new(false, summary, [], RunStatus.AwaitingApproval);
     public static StageResult WaitForAnswers(string summary) => new(false, summary, [], RunStatus.AwaitingAnswers);
 }
 
@@ -27,12 +26,9 @@ public interface IStage
     Task<StageResult> ExecuteAsync(StageContext context, CancellationToken cancellationToken);
 }
 
-/// <summary>The human in the loop: approves publishing and answers agents' questions. Console today.</summary>
+/// <summary>The human in the loop: answers agents' questions. Console today.</summary>
 public interface IHuman
 {
-    /// <summary>True to approve; false when declined or nobody is there.</summary>
-    Task<bool> ApproveAsync(string stage, string description, CancellationToken cancellationToken);
-
     /// <summary>One answer per question, in order; null when nobody is there to answer.</summary>
     Task<IReadOnlyList<Decision>?> AnswerAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken);
 }
@@ -51,16 +47,13 @@ public sealed class StageContext
     public required IAgentRunner Agent { get; init; }
     public required CommandRunner Commands { get; init; }
 
-    /// <summary>Targets from the profile, or from the plan when the profile names none.</summary>
-    public required IReadOnlyList<TargetDefinition> Targets { get; init; }
+    /// <summary>Targets from the profile, or from the plan when the profile names none (the plan stage sets them).</summary>
+    public required IReadOnlyList<TargetDefinition> Targets { get; set; }
 
     /// <summary>The enabled stages of this run, in the order they run.</summary>
     public required IReadOnlyList<StageDefinition> Pipeline { get; init; }
     public required StageDefinition Stage { get; init; }
     public required Action<string> Log { get; init; }
-
-    /// <summary>Asks a human to approve the current commits of every target for the named approval (for example "publish").</summary>
-    public required Func<string, CancellationToken, Task<bool>> ApproveAsync { get; init; }
 
     public string PlanFile => Path.Combine(RunDirectory, "plan.md");
     public string LogsDirectory => Path.Combine(RunDirectory, "logs");

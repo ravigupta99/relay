@@ -37,7 +37,7 @@ public sealed class EndToEndTests
     }
 
     [TestMethod]
-    public async Task WorkItem_AsksQuestions_WaitsForApproval_ThenPublishes()
+    public async Task WorkItem_AsksQuestions_ThenPublishesADraftPullRequestWithoutAnApprovalGate()
     {
         var (config, workItem, remote) = await ArrangeAsync();
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
@@ -46,40 +46,38 @@ public sealed class EndToEndTests
             _ => null,
         });
 
-        var first = await Run(config, workItem, agent, new ScriptedHuman(approve: false, answer: false));
+        var first = await Run(config, workItem, agent, new ScriptedHuman(answer: false));
 
         Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status, first.Message);
-        StringAssert.Contains(File.ReadAllText(Path.Combine(RunDirectory(first), "report.md")), "## Questions for you");
+        var firstReport = File.ReadAllText(Path.Combine(RunDirectory(first), "report.md"));
+        StringAssert.Contains(firstReport, "## Questions for you");
+        StringAssert.Contains(firstReport, "## Next steps for you\n\n- Answer 1 question(s)".ReplaceLineEndings(), "what the run needs from you comes first");
 
-        var second = await Run(config, workItem, agent, new ScriptedHuman(approve: false, answer: true));
+        var second = await Run(config, workItem, agent, new ScriptedHuman(answer: true));
 
-        Assert.AreEqual(RunStatus.AwaitingApproval, second.Status, second.Message);
-        Assert.AreEqual(0, second.Stages.Single(s => s.Id == "publish").Attempts, "publish must not run before approval");
+        Assert.AreEqual(RunStatus.Succeeded, second.Status, second.Message);
         StringAssert.Contains(agent.LastPrompt["plan"], "Which greeting?", "the clarify decision reaches later agents");
         StringAssert.Contains(agent.LastPrompt["implement:app"], "keep the name", "a mid-run answer reaches the rerun agent");
-
-        var third = await Run(config, workItem, agent, new ScriptedHuman(approve: true, answer: true));
-
-        Assert.AreEqual(RunStatus.Succeeded, third.Status, third.Message);
-        CollectionAssert.AreEqual(new[] { "clarify", "clarify", "plan", "plan-review", "implement:app", "implement:app", "review:app" }, agent.Labels,
-            "completed stages never run again; a stage that asked runs again once answered");
+        CollectionAssert.AreEqual(new[] { "clarify", "clarify", "plan", "plan", "plan-review", "implement:app", "implement:app", "review:app" }, agent.Labels,
+            "the planner revises against the targets it proposed once they are cloned; completed stages never run again; a stage that asked runs again once answered");
+        StringAssert.Contains(agent.LastPrompt["plan"], "AGENTS.md", "the revising planner is pointed at the cloned target's agent guidance");
+        StringAssert.Contains(agent.LastPrompt["plan"], "Relay has now cloned the targets you proposed (app)");
         Assert.IsTrue(agent.ReviewWasReadOnly);
-        Assert.HasCount(3, third.Invocations);
-        Assert.HasCount(2, third.Decisions);
-        Assert.HasCount(1, third.Approvals);
+        Assert.HasCount(2, second.Invocations);
+        Assert.HasCount(2, second.Decisions);
 
-        var branch = $"relay/{third.RunId}/app";
+        var branch = $"relay/{second.RunId}/app";
         var pushed = await Git(_root, "--git-dir", remote, "cat-file", "-e", $"{branch}:hello.txt");
         Assert.IsTrue(pushed.Succeeded, $"{branch} on the remote should contain hello.txt");
-        var target = third.Targets.Single();
-        StringAssert.Contains(target.Checkout, Path.Combine("worktrees", third.RunId), "each run works in its own worktree");
+        var target = second.Targets.Single();
+        StringAssert.Contains(target.Checkout, Path.Combine("worktrees", second.RunId), "each run works in its own worktree");
         Assert.IsFalse(Directory.Exists(target.Checkout), "a pushed, clean worktree is removed at wrapup");
         Assert.IsTrue(Directory.Exists(target.Source), "the shared clone stays for the next run");
 
-        var runDirectory = RunDirectory(third);
+        var runDirectory = RunDirectory(second);
         CollectionAssert.AreEquivalent(new[] { "plan.md", "report.md", "run.json" }, Directory.GetFiles(runDirectory).Select(Path.GetFileName).ToArray());
         StringAssert.Contains(File.ReadAllText(Path.Combine(runDirectory, "report.md")), "## Draft: status-update");
-        Assert.IsFalse(Directory.Exists(RelayEngine.TempDirectory(config, third.RunId)), "scratch files are removed when a run ends");
+        Assert.IsFalse(Directory.Exists(RelayEngine.TempDirectory(config, second.RunId)), "scratch files are removed when a run ends");
     }
 
     [TestMethod]
@@ -96,7 +94,7 @@ public sealed class EndToEndTests
             _ => null,
         });
 
-        var state = await Run(config, workItem, agent, new ScriptedHuman(approve: false, answer: true), until: "plan");
+        var state = await Run(config, workItem, agent, new ScriptedHuman(answer: true), until: "plan");
 
         Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
         var checkout = state.Targets.Single().Checkout!;
@@ -117,18 +115,43 @@ public sealed class EndToEndTests
             _ => null,
         });
 
-        var first = await Run(config, workItem, agent, new ScriptedHuman(approve: false, answer: false), until: "implement");
+        var first = await Run(config, workItem, agent, new ScriptedHuman(answer: false), until: "implement");
 
         Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status, first.Message);
         StringAssert.Contains(first.OpenQuestions.Single().Text, "the plan never says which release type ships");
 
-        var second = await Run(config, workItem, agent, new ScriptedHuman(approve: false, answer: true), until: "implement");
+        var second = await Run(config, workItem, agent, new ScriptedHuman(answer: true), until: "implement");
 
         Assert.AreEqual(RunStatus.Paused, second.Status, second.Message);
         var target = second.Targets.Single();
         Assert.AreEqual(StepStatus.Succeeded, target.Steps["implement"], "targets proposed before the pause are provisioned and worked after the resume");
         StringAssert.Contains(agent.LastPrompt["plan"], "the plan never says which release type ships", "the human's answer reaches the planner");
     }
+
+    [TestMethod]
+    public async Task TargetTheRevisedPlanDrops_IsRemovedWithItsWorktree_AndThePlannerSeesEveryTargetItKeeps()
+    {
+        var (config, workItem, remote) = await ArrangeAsync();
+        var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("clarify", _) => Reply("Clear."),
+            ("plan", 1) => await File.WriteAllTextAsync(Path.Combine(request.WorkingDirectory, "plan.md"), "# Plan\n").ContinueWith(_ => Reply("planned") with
+            {
+                ProposedTargets = [new TargetDefinition { Id = "guess", Repo = remote, Checks = [new Check { Name = "hello", Command = check }] }],
+            }),
+            _ => null,
+        });
+
+        var state = await Run(config, workItem, agent, new ScriptedHuman(answer: true), until: "plan");
+
+        Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
+        CollectionAssert.AreEqual(new[] { "clarify", "plan", "plan", "plan", "plan-review" }, agent.Labels,
+            "each newly proposed target is cloned and planned against before the critic runs");
+        CollectionAssert.AreEqual(new[] { "app" }, state.Targets.Select(t => t.Id).ToArray(), "the dropped target leaves the run");
+        Assert.IsFalse(Directory.Exists(Path.Combine(config.Workspace, "worktrees", state.RunId, "guess")), "and so does its worktree");
+    }
+
     [TestMethod]
     public async Task ReviewFixThatBreaksChecks_IsNeverPublished_AndResumePublishesOnlyAVerifiedReviewedCommit()
     {
@@ -142,12 +165,12 @@ public sealed class EndToEndTests
             _ => null,
         });
 
-        var first = await new RelayEngine(config, BuiltInStages.All(), agent, new ScriptedHuman(approve: true, answer: true), _ => { }).RunAsync(new RunOptions { WorkItem = workItem });
+        var first = await new RelayEngine(config, BuiltInStages.All(), agent, new ScriptedHuman(answer: true), _ => { }).RunAsync(new RunOptions { WorkItem = workItem });
 
         Assert.AreEqual(RunStatus.Failed, first.Status, "the review fix broke the checks and no fix cycle repaired it");
         Assert.IsEmpty(first.Writes, "nothing may be pushed");
 
-        var second = await new RelayEngine(config, BuiltInStages.All(), agent, new ScriptedHuman(approve: true, answer: true), _ => { }).RunAsync(new RunOptions { WorkItem = workItem });
+        var second = await new RelayEngine(config, BuiltInStages.All(), agent, new ScriptedHuman(answer: true), _ => { }).RunAsync(new RunOptions { WorkItem = workItem });
 
         Assert.AreEqual(RunStatus.Succeeded, second.Status, second.Message);
         StringAssert.Contains(agent.LastPrompt["review:app"], "hello.txt should say more", "a blocking finding from an earlier review is re-checked by the next reviewer");
@@ -174,7 +197,7 @@ public sealed class EndToEndTests
             _ => null,
         }, targets: [Target("api"), Target("docs"), Target("client", "api")]);
 
-        var first = await Run(config, workItem, agent, new ScriptedHuman(approve: false, answer: false), until: "review");
+        var first = await Run(config, workItem, agent, new ScriptedHuman(answer: false), until: "review");
 
         Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status, first.Message);
         Assert.AreEqual("api", first.OpenQuestions.Single().Target);
@@ -182,7 +205,7 @@ public sealed class EndToEndTests
         Assert.AreEqual(StepStatus.Succeeded, first.Targets.Single(t => t.Id == "docs").Steps["implement"], "an independent target finishes");
         CollectionAssert.DoesNotContain(agent.Labels, "implement:client", "a dependent waits for its dependency's answers");
 
-        var second = await Run(config, workItem, agent, new ScriptedHuman(approve: false, answer: true), until: "review");
+        var second = await Run(config, workItem, agent, new ScriptedHuman(answer: true), until: "review");
 
         Assert.AreEqual(RunStatus.Paused, second.Status, second.Message);
         Assert.AreEqual(1, agent.Labels.Count(l => l == "implement:docs"), "a finished target is not implemented again");
@@ -207,7 +230,7 @@ public sealed class EndToEndTests
         });
 
         config.Agent.Instructions = "Fetch packages through the corporate feed.";
-        var state = await Run(config, workItem, agent, new ScriptedHuman(approve: false, answer: true), until: "verify");
+        var state = await Run(config, workItem, agent, new ScriptedHuman(answer: true), until: "verify");
 
         Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
         StringAssert.Contains(agent.LastPrompt["implement:app"], "Fetch packages through the corporate feed.", "relay.yaml agent instructions reach every agent");
@@ -237,7 +260,7 @@ public sealed class EndToEndTests
             _ => null,
         });
 
-        var state = await Run(config, workItem, agent, new ScriptedHuman(approve: false, answer: true), until: "verify");
+        var state = await Run(config, workItem, agent, new ScriptedHuman(answer: true), until: "verify");
 
         Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
         CollectionAssert.DoesNotContain(agent.Labels, "fix-1:app", "upstream code a merge brings in is not the run's change");
@@ -260,14 +283,14 @@ public sealed class EndToEndTests
             _ => null,
         });
 
-        var asked = await Run(config, workItem, agent, new NoAnswersFor("verify", new ScriptedHuman(approve: false, answer: true)), until: "verify");
+        var asked = await Run(config, workItem, agent, new NoAnswersFor("verify", new ScriptedHuman(answer: true)), until: "verify");
 
         Assert.AreEqual(RunStatus.AwaitingAnswers, asked.Status, asked.Message);
         var question = asked.OpenQuestions.Single();
         StringAssert.Contains(question.Text, "tests/HelloTests.cs: adds `[Ignore]`");
         Assert.AreEqual("app", question.Target);
 
-        var allowed = await Run(config, workItem, agent, new ScriptedHuman(approve: false, answer: true, _ => "allow these test changes"), until: "verify");
+        var allowed = await Run(config, workItem, agent, new ScriptedHuman(answer: true, _ => "allow these test changes"), until: "verify");
 
         Assert.AreEqual(RunStatus.Paused, allowed.Status, allowed.Message);
         Assert.AreEqual(allowed.Targets.Single().HeadCommit, allowed.Targets.Single().VerifiedCommit);
@@ -283,7 +306,7 @@ public sealed class EndToEndTests
             _ => null,
         }, targets: [new TargetDefinition { Id = "app", Repo = remote, Checks = [new Check { Name = "world", Command = check }] }]);
 
-        var state = await Run(config, workItem, agent, new ScriptedHuman(approve: false, answer: true), until: "verify");
+        var state = await Run(config, workItem, agent, new ScriptedHuman(answer: true), until: "verify");
 
         Assert.AreEqual(RunStatus.Failed, state.Status, state.Message);
         var target = state.Targets.Single();
@@ -422,16 +445,14 @@ public sealed class EndToEndTests
     /// <summary>Answers like <paramref name="inner"/>, except that questions from <paramref name="stage"/> go unanswered.</summary>
     private sealed class NoAnswersFor(string stage, IHuman inner) : IHuman
     {
-        public Task<bool> ApproveAsync(string s, string description, CancellationToken cancellationToken) => inner.ApproveAsync(s, description, cancellationToken);
 
         public Task<IReadOnlyList<Decision>?> AnswerAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken) =>
             questions.Any(q => q.Stage == stage) ? Task.FromResult<IReadOnlyList<Decision>?>(null) : inner.AnswerAsync(questions, cancellationToken);
     }
 
-    /// <summary>Approves and answers (with the recommendation) only when told to; otherwise behaves like nobody is there.</summary>
-    private sealed class ScriptedHuman(bool approve, bool answer, Func<Question, string>? answerWith = null) : IHuman
+    /// <summary>Answers (with the recommendation) only when told to; otherwise behaves like nobody is there.</summary>
+    private sealed class ScriptedHuman(bool answer, Func<Question, string>? answerWith = null) : IHuman
     {
-        public Task<bool> ApproveAsync(string stage, string description, CancellationToken cancellationToken) => Task.FromResult(approve);
 
         public Task<IReadOnlyList<Decision>?> AnswerAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<Decision>?>(answer

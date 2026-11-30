@@ -31,4 +31,25 @@ public sealed class ConfigTests
             File.Delete(file);
         }
     }
+
+    [TestMethod]
+    public void RunSavedWhileWaitingForTheRemovedApprovalGate_StillLoads()
+    {
+        var root = Directory.CreateTempSubdirectory("relay-runstore-").FullName;
+        try
+        {
+            var store = new Runs.RunStore(root);
+            Directory.CreateDirectory(store.RunDirectory("wi-1"));
+            File.WriteAllText(Path.Combine(store.RunDirectory("wi-1"), "run.json"),
+                """{ "RunId": "wi-1", "Status": "AwaitingApproval", "Invocations": [ { "Outcome": "AwaitingApproval" } ], "Approvals": [ { "Stage": "publish" } ] }""");
+            Assert.AreEqual("wi-1", store.TryLoad("wi-1")!.RunId);
+
+            File.WriteAllText(Path.Combine(store.RunDirectory("wi-1"), "run.json"), """{ "RunId": "wi-1", "Status": "Exploded" }""");
+            StringAssert.Contains(Assert.ThrowsExactly<InvalidOperationException>(() => store.TryLoad("wi-1")).Message, "cannot be read by this version");
+        }
+        finally
+        {
+            Engine.RelayEngine.TryDelete(root);
+        }
+    }
 }

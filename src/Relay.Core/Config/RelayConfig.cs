@@ -40,9 +40,6 @@ public sealed class StageDefinition
 
     public bool Enabled { get; set; } = true;
 
-    /// <summary>Human gate: the stage only runs after an approval for the current commits.</summary>
-    public bool Approval { get; set; }
-
     /// <summary>Stage settings such as fix cycles.</summary>
     public Dictionary<string, string> With { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -55,7 +52,7 @@ public sealed class Policies
     /// <summary>DraftOnly writes messages for people (the status update) into the report; Off writes none.</summary>
     public OutboundMessages OutboundMessages { get; set; } = OutboundMessages.DraftOnly;
 
-    /// <summary>Branch globs Relay may push to. Agents never push; only Relay does, after verification and approval.</summary>
+    /// <summary>Branch globs Relay may push to. Agents never push; only Relay does, after the checks and review pass.</summary>
     public List<string> PushAllow { get; set; } = [];
 
     /// <summary>Regex patterns for shell commands agents may never run.</summary>

@@ -15,19 +15,21 @@ Hand Relay any work item and it takes the work as far as policy allows without a
 - keep CI green
 - report everything it did
 
-Humans answer the questions that matter, approve publishing, and merge. Relay is task-agnostic: task types are config, not code.
+Humans answer the questions that matter, review the pull requests Relay opens, and merge them. Relay is task-agnostic: task types are config, not code.
 
 ## Principles
 
 1. **Few options.** One config file per developer (`relay.yaml`) over built-in defaults. No team layer, no profile folders, no per-run overrides beyond a few flags. Every option has a default, so a new user sets only `workspace` and `artifacts`.
 2. **Commands before agents.** Anything a CLI can do deterministically (git, gh, az, builds, tests, fetching CI logs) Relay does itself. Agents only do work that needs judgment: plan, implement, review, fix. Commands are faster, cheaper, repeatable and documented.
-3. **Deterministic around agents** (the Stripe Minions blueprint). The engine owns ordering, state, checks, approvals and every external write. Agents work inside one stage at a time.
+3. **Deterministic around agents** (the Stripe Minions blueprint). The engine owns ordering, state, checks and every external write. Agents work inside one stage at a time.
 4. **Safety enforced in code.** Policies run in the Copilot SDK permission handler and in the engine's write paths, not in prompts.
 5. **Little to maintain.** A run leaves `report.md`, `run.json`, `plan.md` and `logs/`. Scratch files are local and deleted when the run ends.
 6. **Isolated and reversible.** Relay keeps all its state in `.local/` inside its own clone (git-ignored): `relay.yaml`, the workspace, the run reports and its own Copilot profile (`copilot_home`). This is a deliberate choice, not a default that happened: developers clone Relay and run it from source (nothing is distributed as a binary), so keeping everything next to the code means one place to look and one folder to delete, and no extra folder in the user profile. The trade-off is that `git clean -x` in the Relay clone deletes the worktrees, including unpublished work; `--workspace` and `--artifacts` move them elsewhere when that matters. Build tools search parent folders for settings, so a target repository in `.local/workspace` would otherwise build with Relay's own `global.json` and `Directory.Build.props`; `relay init` writes neutral copies of those files into the workspace to stop the search there (`WorkspaceFence`), and a test fails if Relay's root gains a settings file the fence does not cover. Agents never inherit the developer's Copilot session.
 7. **Ask early, then run unattended.** The developer is grilled once, up front, in batched rounds. After that, agents decide reversible, low-risk choices themselves and record them; only irreversible, security-relevant or contract-changing decisions stop the run for a human.
 8. **Readable code.** One file per stage, no layers that only forward calls, comments where intent is not obvious. Tests run the whole pipeline end to end instead of testing internals.
 9. **No engine overhead.** The engine adds milliseconds around stages that take minutes; it saves state with an atomic file write and never polls without a reason.
+10. **Full context, never paraphrase.** Agents get sources, not summaries of them: the work item as written, decisions verbatim, `plan.md` itself, each repository's own agent guidance, the references a task names (as links to read in full), and the path to the full output of a failed check next to its tail. A summary written for an agent drops exactly the detail it needed and invites plausible-sounding guesses. Shortening is for what humans read (the report, PR text), never for what agents decide from.
+11. **No sprawl without return.** Every command, flag, config key and stage is surface someone must learn and Relay must keep working. Add one only when a real workflow needs it and nothing existing serves; remove what nothing uses. The CLI has two commands today because nothing has needed a third, not because two is a rule.
 
 ## Architecture
 
@@ -35,7 +37,7 @@ Humans answer the questions that matter, approve publishing, and merge. Relay is
 work item ──> relay run
                │
                ├─ RelayEngine: stages in order, run.json after every step, resume, evidence checks,
-               │               approvals bound to commits, writes recorded so they never repeat
+               │               writes recorded so they never repeat
                │
                ├─ Stages: intake → provision → clarify → plan → implement → verify → review → publish → ci → wrapup
                │
@@ -50,7 +52,7 @@ work item ──> relay run
 | Component | Code | Responsibility |
 |---|---|---|
 | Config | `Config/RelayConfig.cs`, `ConfigLoader.cs` | Typed model; `defaults.yaml` + `relay.yaml` (maps merge, lists replace); stages are a map of settings, their order is fixed in code |
-| Engine | `Engine/RelayEngine.cs`, `StageContext.cs`, `TargetOutcomes.cs` | Stage loop, resume, approvals, evidence; per-target outcomes (a target waiting for answers does not stop the others) |
+| Engine | `Engine/RelayEngine.cs`, `StageContext.cs`, `TargetOutcomes.cs` | Stage loop, resume, evidence; per-target outcomes (a target waiting for answers does not stop the others) |
 | Policies | `Engine/PolicyEngine.cs` | Shell and push decisions |
 | Agents | `Agents/IAgentRunner.cs`, `CopilotAgentRunner.cs` | The one seam to the agent harness |
 | Agent tools | `Agents/RelayToolbox.cs` | Typed tools agents report through: `relay_ask_questions`, `relay_record_assumption`, `relay_review_verdict`, `relay_propose_targets` |
@@ -98,20 +100,20 @@ On Windows, Relay runs `az` through the Azure CLI's bundled Python directly, so 
 
 ## Questions: clarify up front, triage mid-run
 
-- **Clarify stage (on by default).** After intake a read-only agent uses the grilling skill (from mattpocock/skills, installed by `relay init`): map the design tree and ask the whole frontier each round, every question with why it matters, options and a recommendation. Relay asks the developer all of a round's questions at once (Enter accepts the recommendation), records the answers as decisions, and runs the next round until nothing material is open or `max_rounds` (3). A clear work item is asked nothing. For fully unattended runs, `--approve clarify` accepts the recommendations, or `stages: { clarify: { enabled: false } }` skips the stage, leaving a human only at publish approval and for decisions agents escalate.
+- **Clarify stage (on by default).** After intake a read-only agent uses the grilling skill (from mattpocock/skills, installed by `relay init`): map the design tree and ask the whole frontier each round, every question with why it matters, options and a recommendation. Relay asks the developer all of a round's questions at once (Enter accepts the recommendation), records the answers as decisions, and runs the next round until nothing material is open or `max_rounds` (3). A clear work item is asked nothing. For fully unattended runs, `--accept-recommendations` accepts the recommendations, or `stages: { clarify: { enabled: false } }` skips the stage, leaving a human only at PR review and for decisions agents escalate.
 - **Mid-run triage.** Planning, implementing and fixing agents decide reversible, low-risk choices themselves and record them with `relay_record_assumption`. For irreversible, security-relevant or contract-changing decisions they call `relay_ask_questions` (each question with why, options and a recommendation; the call is validated and ends the turn). Relay stores the questions, asks a human, and reruns the stage with the answer. A question from one target does not stop the others: that target waits, the rest carry on, and all questions are asked together at the end of the stage.
 - **Run context, not re-decided.** Every agent gets the run context built from config: the profile, its targets (repository, base and work branch, dependencies, checks, instructions, stretch), the stage flow and the policies. The clarifier does not ask what config already settles, and looks facts up instead of asking them.
 - **Procedure lives in the tools.** Prompts state the task; the decide-or-ask rule and what a review verdict needs are in the tool descriptions, which every agent with the tool sees the same way.
-- **Nobody at the terminal.** The run stops as `AwaitingAnswers` with the questions at the top of `report.md`; `relay run` again asks them. `--approve clarify` accepts the clarifying agent's recommendations unattended. Mid-run questions always wait for a person.
+- **Nobody at the terminal.** The run stops as `AwaitingAnswers` with the questions at the top of `report.md`; `relay run` again asks them. `--accept-recommendations` accepts the clarifying agent's recommendations unattended. Mid-run questions always wait for a person.
 - **Decisions are binding.** Every later agent gets them with the work item, and the report lists them with who decided (you, or an accepted recommendation).
-- **No plan approval gate (decided).** A blocking plan gate would make Relay the same as today's interactive workflow. Evidence from 20+ frameworks agrees: only Kiro and the retired Copilot Workspace block on a plan by default, and GitHub dropped that in the Copilot coding agent, moving the checkpoint to PR review. Relay's checkpoints are the up-front grilling and the publish approval; the plan will be shown in the publish approval (backlog).
+- **No plan approval gate (decided).** A blocking plan gate would make Relay the same as today's interactive workflow. Evidence from 20+ frameworks agrees: only Kiro and the retired Copilot Workspace block on a plan by default, and GitHub dropped that in the Copilot coding agent, moving the checkpoint to PR review. Relay's checkpoints are the up-front grilling and PR review.
 
 ## Run lifecycle and safety
 
 - **Run id.** Each work item maps to a stable run id, so `relay run` on the same item resumes it.
 - **Resume.** Succeeded stages are skipped; failed or interrupted ones run again. Failed targets are retried.
 - **Evidence.** A stage that claims evidence files must produce them, or it fails.
-- **Approval.** `publish` needs a human approval bound to the exact commits. New commits need a new approval, including CI fixes.
+- **No approval gates (decided).** Relay opens a draft PR as soon as a target's checks and review pass, and pushes CI fixes the same way; it never waits for a Relay-side approval. The human gate is PR review and merge, which the repository already enforces with branch policies (required reviewers, builds), so a second gate in Relay would only add a wait. Relay never merges. Work after merge (deployment) starts from the merged PR, not from an approval in Relay.
 - **Publish.** Relay pushes the exact commit it recorded, and only if the checks passed on that commit (`VerifiedCommit`) and, when review is configured, the reviewer passed it (`ReviewedCommit`). Pushes are checked against `push_allow`, fast-forward only, and recorded by target and commit so they never repeat.
 - **Checkout matches state.** Before checks, Relay commits anything left uncommitted (for example by an interrupted fix agent) and records the new HEAD, so checks, review and publish always refer to the same commit.
 - **Worktree per run and target** (from Archon). One shared clone per repository under the workspace (blobless, no working tree of its own); each run and target works in its own `git worktree` under `workspace/worktrees/<run>/<target>`. Parallel runs on one repository never collide, and your own checkouts are untouched. Wrapup removes a worktree once its commit is pushed and it is clean; the branch stays. Two targets may share a repository on different branches.
@@ -127,12 +129,12 @@ On Windows, Relay runs `az` through the Azure CLI's bundled Python directly, so 
 | intake | connector / file | Reads the work item into run.json; picks a profile by type, tags and title | brief in run.json |
 | provision | git | Shared clone plus a worktree per run and target on its work branch, before clarify and plan so they can read each repository and its agent guidance; holds targets waiting on an outside event (`name@condition`) | worktrees |
 | clarify | read-only agent (grilling) | Asks you the open decisions a round at a time; nothing when the item is clear | decisions in run.json |
-| plan | agent, then a read-only critic | Reads each target's agent guidance and the references the task names; plans with standards, release and compatibility impact, options and decisions, and input conflicts; assigns every deliverable. A separate critic reviews `plan.md`; blocking findings go back to the planner (up to `review_cycles`), and any still open go to a human. Proposes and provisions targets when the profile names none | `plan.md`, `deliverables/` |
+| plan | agent, then a read-only critic | Reads each target's agent guidance and the references the task names; plans with standards, release and compatibility impact, options and decisions, and input conflicts; assigns every deliverable. A separate critic reviews `plan.md`; blocking findings go back to the planner (up to `review_cycles`), and any still open go to a human. When the profile names no targets, the planner proposes them; Relay clones them and the planner revises the plan against their code and guidance before the critic reviews it | `plan.md`, `deliverables/` |
 | implement | agent per target, in parallel | Changes and commits locally; never pushes. A target starts after the targets it `depends_on`, and reads their checkouts (read-only) | commits |
 | verify | commands, then a fix agent | Runs the test guard and each target's checks; on failure a fix agent gets the output (up to `fix_cycles`) | check logs |
 | review | read-only agent, then a fix agent | Independent reviewer looks for what checks miss; blocking findings go to a fix agent, then checks and review run again (up to `review_cycles`) | review transcript |
-| publish | git, connector | After approval: push and open a draft PR (ADO: linked to the work item), or comment on the PR being continued | PR |
-| ci | connector, then a fix agent | ADO and GitHub: waits for CI checks; fetches failed steps and logs itself, then a fix agent; the fix is re-checked, reviewed and pushed only after a new approval (up to `max_ci_cycles`); stops when the PR is merged or abandoned | green PR |
+| publish | git, connector | Push and open a draft PR (ADO: linked to the work item), or comment on the PR being continued | PR |
+| ci | connector, then a fix agent | ADO and GitHub: waits for CI checks; fetches failed steps and logs itself, then a fix agent; the fix is re-checked, reviewed and pushed (up to `max_ci_cycles`); stops when the PR is merged or abandoned | green PR |
 | wrapup | connector | Drafts the stakeholder update with PR state (approvals, open threads, checks) and the latest runs of the target's `pipelines`; removes finished worktrees | draft in the report |
 
 **Verify vs review.** Verify answers "do the checks pass?" with commands. Review answers "is this the right change?" with a second agent that did not write it, cannot edit, and is told the checks already pass. The reviewer sees the run's own commits (first-parent, no merges), not upstream code merged into the branch. If the reviewer changes the checkout anyway, Relay discards the changes.
@@ -147,7 +149,8 @@ On Windows, Relay runs `az` through the Azure CLI's bundled Python directly, so 
 | Report | `report.md` rendered from `run.json` | One state file and one readable view; Markdown renders in VS Code, GitHub and ADO. HTML was dropped. |
 | Controller | In-process engine with `run.json` | No experimental dependencies. Copilot SDK Dynamic Workflows are a candidate durable runner later. |
 | Process skills | Phase 1: Superpowers plugin and the grilling skill, fetched by `relay init` into Relay's profile and updated on every run of init; nothing third-party ships with Relay. Phase 2: a focused team-owned pack chosen by eval | Repositories supply domain skills; evidence (SkillsBench) favors small focused packs |
-| CLI surface | Small: two commands today, more only when a workflow needs one; sane defaults instead of flags | Fewer commands and options, more adoption |
+| CLI surface | No sprawl without return (principle 11): two commands today, a new one only when a workflow needs it; sane defaults instead of flags | Every command and option is surface to learn and maintain |
+| Approval | None in Relay; PR review and merge are the gate | Branch policies already enforce review before merge; a Relay approval duplicated it and stalled unattended runs |
 
 ## Design lineage
 

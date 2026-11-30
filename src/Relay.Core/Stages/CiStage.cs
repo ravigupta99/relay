@@ -10,7 +10,7 @@ namespace Relay.Core.Stages;
 /// Keeps PRs green on ADO and GitHub. Reads PR checks through the connector and waits for the CI ones (builds and
 /// tests); governance checks that wait on people (reviewers, compliance) are reported, not waited for. When CI
 /// fails, the connector fetches the failed steps and logs, a fix agent gets them, and the fix is re-checked,
-/// reviewed and pushed only after a new approval, up to max_ci_cycles.
+/// reviewed and pushed, up to max_ci_cycles.
 /// </summary>
 public sealed class CiStage : IStage
 {
@@ -36,7 +36,6 @@ public sealed class CiStage : IStage
                 continue;
             }
 
-            StageResult? pause = null;
             await outcomes.RunAsync(record, async () =>
             {
                 var repo = RepoRef.Parse(target.Repo);
@@ -44,19 +43,12 @@ public sealed class CiStage : IStage
                 await VerifyStage.SyncAsync(context, git, target, record).ConfigureAwait(false);
                 for (var cycle = 0; cycle <= maxCycles; cycle++)
                 {
-                    // A fix from the previous cycle, or from an interrupted run, is pushed only after checks, review and a new approval.
+                    // A fix from the previous cycle, or from an interrupted run, is pushed only after it passes checks and review.
                     if (!context.AlreadyWritten($"push:{target.Id}:{record.HeadCommit}"))
                     {
                         if (!await CheckFixAsync(context, git, target, record, cancellationToken).ConfigureAwait(false))
                         {
                             return false;
-                        }
-
-                        if (!await context.ApproveAsync("publish", cancellationToken).ConfigureAwait(false))
-                        {
-                            pause = StageResult.WaitForApproval(
-                                $"A CI fix for '{target.Id}' passed checks and review and is committed locally ({record.HeadCommit![..8]}). Run again to approve pushing it, or pass --approve publish.");
-                            return true; // not a failure: the whole stage pauses for the approval
                         }
 
                         await PublishStage.PublishTargetAsync(context, git, target, record, cancellationToken).ConfigureAwait(false);
@@ -111,11 +103,6 @@ public sealed class CiStage : IStage
 
                 return green;
             }).ConfigureAwait(false);
-
-            if (pause is not null)
-            {
-                return pause;
-            }
         }
 
         var result = outcomes.Result("CI green", "CI not green for");

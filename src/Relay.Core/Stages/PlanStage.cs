@@ -23,13 +23,14 @@ public sealed class PlanStage : IStage
         var reviewCycles = context.Stage.Setting("review_cycles", 1);
         var transcript = Path.Combine(context.LogsDirectory, "agent-plan.log");
         IReadOnlyList<TargetDefinition> targets = context.Targets;
-        string? critique = null;
-        for (var cycle = 0; ; cycle++)
+        string? revise = null;
+        for (int reviews = 0, groundings = 0; ;)
         {
+            var seen = context.State.Targets.Where(r => r.Checkout is not null).Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var result = await context.Agent.RunAsync(new AgentRequest
             {
                 Label = "plan",
-                Prompt = Prompts.Plan(context, proposeTargets, critique),
+                Prompt = Prompts.Plan(context, proposeTargets, revise),
                 WorkingDirectory = context.RunDirectory,
                 ReadOnlyDirectories = [context.Config.Workspace],
                 SkillDirectories = RepositoryGuidance.SkillFolders(context.State.Targets),
@@ -47,7 +48,9 @@ public sealed class PlanStage : IStage
             if (proposeTargets && result.ProposedTargets.Count > 0)
             {
                 targets = result.ProposedTargets;
+                context.Targets = targets;
                 context.State.PlannedTargets = [.. targets];
+                await DropUnplannedTargetsAsync(context, targets).ConfigureAwait(false);
                 context.Save();
             }
 
@@ -56,7 +59,29 @@ public sealed class PlanStage : IStage
                 return StageResult.Fail($"the planner proposed no targets ({RelayToolbox.ProposeTargetsName} was not called)", context.PlanFile, transcript);
             }
 
-            var verdict = await ReviewPlanAsync(context, cycle, cancellationToken).ConfigureAwait(false);
+            // A plan is only as good as what the planner read. Targets it proposed without their code are cloned now, and
+            // the planner revises the plan against them (their code, agent guidance and skills) before the critic sees it.
+            // Held targets (waiting on an outside event) get no checkout, so they never trigger a revision.
+            var unseen = targets.Where(t => !t.Stretch && !seen.Contains(t.Id)).Select(t => t.Id).ToList();
+            if (unseen.Count > 0 && groundings < 2)
+            {
+                var clones = await ProvisionStage.ProvisionAsync(context, StageContext.TopologicalOrder([.. targets.Where(t => !t.Stretch)])).ConfigureAwait(false);
+                if (!clones.Succeeded)
+                {
+                    return clones;
+                }
+
+                var cloned = unseen.Where(id => context.State.Targets.Any(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase) && r.Checkout is not null)).ToList();
+                if (cloned.Count > 0)
+                {
+                    groundings++;
+                    context.Log($"[plan] cloned {string.Join(", ", cloned)}; the planner revises the plan against them");
+                    revise = Prompts.PlanAgainstCheckouts(cloned);
+                    continue;
+                }
+            }
+
+            var verdict = await ReviewPlanAsync(context, reviews, cancellationToken).ConfigureAwait(false);
             if (verdict is null)
             {
                 return StageResult.Fail("the plan reviewer did not give a verdict; run again to retry", context.PlanFile);
@@ -68,13 +93,14 @@ public sealed class PlanStage : IStage
             }
 
             var blocking = verdict.Findings.Where(f => f.Blocking).ToList();
-            if (cycle >= reviewCycles)
+            if (reviews >= reviewCycles)
             {
                 AskAboutOpenFindings(context, blocking);
             }
 
-            context.Log($"[plan] the plan review found {blocking.Count} blocking issue(s); revision {cycle + 1}/{reviewCycles}");
-            critique = string.Join("\n", blocking.Select(f => f.ToString()));
+            reviews++;
+            context.Log($"[plan] the plan review found {blocking.Count} blocking issue(s); revision {reviews}/{reviewCycles}");
+            revise = Prompts.PlanCritique(context, string.Join("\n", blocking.Select(f => f.ToString())));
         }
 
         foreach (var target in targets.Where(t => t.Stretch))
@@ -95,6 +121,34 @@ public sealed class PlanStage : IStage
         var deliverables = Path.Combine(context.RunDirectory, "deliverables");
         return StageResult.Ok($"{targets.Count} target(s); plan reviewed",
             Directory.Exists(deliverables) ? [context.PlanFile, deliverables] : [context.PlanFile]);
+    }
+
+    /// <summary>
+    /// A target an earlier proposal had (and Relay may have cloned) that the revised plan no longer names is out of
+    /// scope: its clean, unpublished worktree is removed and its record dropped, so no later agent sees its guidance.
+    /// </summary>
+    private static async Task DropUnplannedTargetsAsync(StageContext context, IReadOnlyList<TargetDefinition> targets)
+    {
+        var dropped = context.State.Targets.Where(r => !targets.Any(t => string.Equals(t.Id, r.Id, StringComparison.OrdinalIgnoreCase))).ToList();
+        var git = new GitOps(context.Commands, context.LogsDirectory);
+        foreach (var record in dropped)
+        {
+            // Work already done on it (commits, a PR) is never thrown away: the target is kept, skipped, with a note.
+            if (record.HeadCommit != record.BaseCommit || record.PullRequest is not null)
+            {
+                record.Status = StepStatus.Skipped;
+                record.Note = "the revised plan no longer names this target; its branch and work are kept";
+                continue;
+            }
+
+            if (record.Source is not null && record.Checkout is not null)
+            {
+                await git.RemoveWorktreeAsync(record.Source, record.Checkout, record.Id).ConfigureAwait(false);
+            }
+
+            context.State.Targets.Remove(record);
+            context.Log($"[plan] the revised plan no longer names '{record.Id}'; dropped it");
+        }
     }
 
     /// <summary>

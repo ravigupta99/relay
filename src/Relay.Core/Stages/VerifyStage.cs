@@ -224,7 +224,7 @@ public sealed class VerifyStage : IStage
             var result = await context.Commands.RunShellAsync(check.Command, cwd, TimeSpan.FromMinutes(check.TimeoutMinutes), log, cancellationToken).ConfigureAwait(false);
             if (!result.Succeeded)
             {
-                return $"Check '{check.Name}' (`{check.Command}`) exited {result.ExitCode}{(result.TimedOut ? " (timed out)" : "")}:\n{Prompts.Tail(result.Output)}";
+                return $"Check '{check.Name}' (`{check.Command}`) exited {result.ExitCode}{(result.TimedOut ? " (timed out)" : "")}. Full output: {log}\nLast part of it:\n{Prompts.Tail(result.Output)}";
             }
         }
 

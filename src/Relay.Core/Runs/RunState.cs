@@ -31,7 +31,6 @@ public sealed class RunState
     public List<TargetDefinition> PlannedTargets { get; set; } = [];
     public List<TargetRecord> Targets { get; set; } = [];
     public List<HumanTouch> HumanTouches { get; set; } = [];
-    public List<Approval> Approvals { get; set; } = [];
 
     /// <summary>External writes already performed, keyed so a resumed run never repeats one.</summary>
     public List<WriteRecord> Writes { get; set; } = [];
@@ -82,6 +81,8 @@ public enum RunStatus
 
     /// <summary>Stopped on request (--until); the next run continues.</summary>
     Paused,
+
+    /// <summary>Runs saved before Relay dropped its approval gate only; resuming one continues normally.</summary>
     AwaitingApproval,
 
     /// <summary>Waiting for a human to answer the open questions; the next run asks them.</summary>
@@ -192,7 +193,7 @@ public sealed class Decision
     public string Question { get; set; } = "";
     public string Answer { get; set; } = "";
 
-    /// <summary>"human", or "recommendation" when accepted unattended (--approve clarify).</summary>
+    /// <summary>"human", or "recommendation" when accepted unattended (--accept-recommendations).</summary>
     public string By { get; set; } = "";
 }
 
@@ -200,20 +201,10 @@ public sealed class HumanTouch
 {
     public DateTimeOffset At { get; set; }
 
-    /// <summary>requirement, answers or approval.</summary>
+    /// <summary>requirement or answers.</summary>
     public string Kind { get; set; } = "";
     public string Detail { get; set; } = "";
     public double Minutes { get; set; }
-}
-
-public sealed class Approval
-{
-    public string Stage { get; set; } = "";
-
-    /// <summary>Hash of the stage and the exact commits approved; new commits need a new approval.</summary>
-    public string ScopeHash { get; set; } = "";
-    public DateTimeOffset At { get; set; }
-    public string By { get; set; } = "";
 }
 
 public sealed class WriteRecord

@@ -22,9 +22,9 @@ internal static class RepositoryGuidance
             .Take(MaxFiles)
             .Select(f => f.Replace('\\', '/'))];
 
-    /// <summary>The skill folders of the provisioned targets that have one.</summary>
+    /// <summary>The skill folders of the provisioned, in-scope targets that have one.</summary>
     public static IReadOnlyList<string> SkillFolders(IEnumerable<TargetRecord> targets) =>
-        [.. targets.Select(t => t.Checkout).OfType<string>().Select(c => Path.Combine(c, Skills)).Where(Directory.Exists)];
+        [.. targets.Where(t => t.Status != StepStatus.Skipped).Select(t => t.Checkout).OfType<string>().Select(c => Path.Combine(c, Skills)).Where(Directory.Exists)];
 
     private static IEnumerable<string> Find(string root, string folder, string pattern) =>
         Directory.Exists(Path.Combine(root, folder))
