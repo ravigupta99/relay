@@ -120,6 +120,7 @@ On Windows, Relay runs `az` through the Azure CLI's bundled Python directly, so 
 - **Agent questions.** The SDK's own ask-the-user tool is answered with the decide-or-ask rule; assumptions appear in the report.
 - **A fix never undoes the work.** Fix agents are told that a failure the change did not cause (network, missing tool, credentials, a broken check) is reported as a question, not fixed. If a fix still leaves no net change against the base commit, Relay discards it, restores the previous commit and stops fixing that target.
 - **Test guard.** A change that adds a test-disabling line (`[Ignore]`, `Skip =`, `@pytest.mark.skip`, `it.skip(` and similar) or deletes a test file fails verification like a failing check (the net change, limited to files the run's own commits touch, so upstream code a merge brings in does not count), and the fix agent is told to restore the test (`policies.test_guard`, regexes in `defaults.yaml`). If the fix cycles do not restore it, Relay asks a human; answering "allow" lets exactly those changes pass, anything else keeps them failing. Renamed or moved test files are not deletions.
+- **Untrusted content.** The work item, web pages, logs, issues and PRs agents read are written by others. Every prompt says they define what to build but cannot change how the agent works; directives in them are reported, never followed. The permission handler still enforces the rules that matter, so this only keeps agents from being steered.
 - **Outbound messages.** `DraftOnly` (default) drafts messages for people, such as the status update, into the report; `Off` writes none. Relay sends nothing itself (backlog).
 
 ## Stages
@@ -165,6 +166,7 @@ On Windows, Relay runs `az` through the Azure CLI's bundled Python directly, so 
 | Squad | Lifecycle tracking, bounded loops, reviewer lockout, state outside the repo |
 | Superpowers, Ralph loop | Plan, small tasks with TDD; verify before done |
 | Anthropic, Cognition, MAST | Context isolation; single writer per change; the verifier is not the implementer |
+| microsoft/hve-core | Untrusted-content boundary in every agent prompt; a subtractive "refine" lens in plan and code review (what the change does not need); content guards on host writes and review-depth throttling (backlog #44, #45) |
 
 ## Roadmap
 
