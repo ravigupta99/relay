@@ -165,10 +165,9 @@ public sealed class CiStage : IStage
         }
     }
 
-    /// <summary>A CI fix gets the same scrutiny as the original change: checks, then the reviewer when review is configured.</summary>
+    /// <summary>A CI fix gets the same scrutiny as the original change before it is pushed: the checks, then the code review gate.</summary>
     private static async Task<bool> CheckFixAsync(StageContext context, GitOps git, TargetDefinition target,
         TargetRecord record, CancellationToken cancellationToken) =>
-        context.ReviewConfigured
-            ? (await ReviewStage.ReviewTargetAsync(context, git, target, record, reviewCycles: 0, cancellationToken).ConfigureAwait(false)).Ok
-            : await VerifyStage.VerifyTargetAsync(context, git, target, record, fixCycles: 1, cancellationToken).ConfigureAwait(false);
+        await VerifyStage.VerifyTargetAsync(context, git, target, record, fixCycles: 1, cancellationToken).ConfigureAwait(false)
+        && (await ReviewStage.ReviewOnceAsync(context, git, target, record, cancellationToken).ConfigureAwait(false)).Pass is true;
 }

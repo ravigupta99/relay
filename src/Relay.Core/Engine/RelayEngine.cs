@@ -18,9 +18,10 @@ public sealed class RunOptions
 }
 
 /// <summary>
-/// Runs the enabled stages in Relay's order. After every step it saves run.json, so a crashed or stopped run
-/// resumes where it left off: stages that succeeded are skipped, failed ones are retried. No stage waits for an
-/// approval: Relay opens the PR, and merging it stays with people and the repository's branch policies.
+/// Runs a work item through Relay's phases, each looping until its independent gate passes (<see cref="Phases"/>).
+/// After every step it saves run.json, so a crashed or stopped run resumes where it left off: steps that succeeded are
+/// skipped, failed ones are retried. No step waits for an approval: Relay opens the PR, and merging it stays with people
+/// and the repository's branch policies.
 /// </summary>
 public sealed class RelayEngine
 {
@@ -30,7 +31,7 @@ public sealed class RelayEngine
     private readonly IHuman _human;
     private readonly Action<string> _log;
 
-    /// <param name="stages">Every stage Relay has, in the order they run.</param>
+    /// <param name="stages">Every stage Relay has; <see cref="Phases"/> decides how they run.</param>
     public RelayEngine(RelayConfig config, IReadOnlyList<IStage> stages, IAgentRunner agent, IHuman human, Action<string> log)
     {
         _config = config ?? throw new ArgumentNullException(nameof(config));
@@ -88,7 +89,8 @@ public sealed class RelayEngine
         var commands = new CommandRunner(tempDirectory);
         try
         {
-            await RunStagesAsync(state, options, store, runDirectory, tempDirectory, policy, commands, cancellationToken).ConfigureAwait(false);
+            var enabled = _stages.Select(s => _config.Stages.GetValueOrDefault(s.Id)).OfType<StageDefinition>().Where(d => d.Enabled).ToList();
+            await RunPhasesAsync(new RunScope(state, options, store, runDirectory, tempDirectory, policy, commands, enabled, cancellationToken)).ConfigureAwait(false);
             return state;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -112,68 +114,237 @@ public sealed class RelayEngine
         }
     }
 
-    private async Task RunStagesAsync(RunState state, RunOptions options, RunStore store, string runDirectory,
-        string tempDirectory, PolicyEngine policy, CommandRunner commands, CancellationToken cancellationToken)
+    /// <summary>What every step of one invocation shares.</summary>
+    private sealed record RunScope(RunState State, RunOptions Options, RunStore Store, string RunDirectory, string TempDirectory,
+        PolicyEngine Policy, CommandRunner Commands, IReadOnlyList<StageDefinition> Enabled, CancellationToken CancellationToken);
+
+    /// <summary>How a step ended, as far as the phase flow is concerned.</summary>
+    private enum Outcome
     {
-        var pipeline = _stages
-            .Select(s => (Stage: s, Definition: _config.Stages.GetValueOrDefault(s.Id)))
-            .Where(p => p.Definition is { Enabled: true })
-            .Select(p => (p.Stage, Definition: p.Definition!))
-            .ToList();
-        var definitions = pipeline.Select(p => p.Definition).ToList();
-        foreach (var (stage, definition) in pipeline)
+        Done,
+
+        /// <summary>A gate's findings or an agent's plan problem: the flow returns to an earlier phase.</summary>
+        SentBack,
+
+        /// <summary>The run stopped (failed, waiting for answers, or --until); run.json says why.</summary>
+        Stopped,
+    }
+
+    /// <summary>
+    /// The phase flow (docs/DESIGN.md, "Phases, gates and back-edges"): Understand and the plan review gate, then Build
+    /// and the code review gate, looping back while a gate or a Build agent sends the work back; then Ship and wrapup.
+    /// Steps that already succeeded are skipped, so a resumed run continues inside the right loop.
+    /// </summary>
+    private async Task RunPhasesAsync(RunScope run)
+    {
+        if (await StepAsync(run, Phases.Intake).ConfigureAwait(false) == Outcome.Stopped)
         {
-            var record = state.GetOrAddStage(stage.Id);
-            if (record.Status != StepStatus.Succeeded)
+            return;
+        }
+
+        while (true)
+        {
+            if (await UnderstandAsync(run).ConfigureAwait(false) == Outcome.Stopped)
             {
-                StageContext? context = null;
-                context = new StageContext
-                {
-                    Config = _config, State = state, Store = store, RunDirectory = runDirectory, TempDirectory = tempDirectory,
-                    Policy = policy, Agent = _agent, Commands = commands, Targets = ResolveTargets(state),
-                    Pipeline = definitions, Stage = definition, Log = _log,
-                };
-
-                if (!await AnswerOpenQuestionsAsync(context, cancellationToken).ConfigureAwait(false))
-                {
-                    Stop(state, RunStatus.AwaitingAnswers, "Waiting for answers to the questions at the top of report.md. Run again to answer them.");
-                    return;
-                }
-
-                // A stage that stopped for answers runs again once they are in (bounded, in case an agent keeps asking).
-                var result = await ExecuteAsync(stage, context, record, cancellationToken).ConfigureAwait(false);
-                for (var rerun = 0; result.Pause == RunStatus.AwaitingAnswers && rerun < 5
-                    && await AnswerOpenQuestionsAsync(context, cancellationToken).ConfigureAwait(false); rerun++)
-                {
-                    result = await ExecuteAsync(stage, context, record, cancellationToken).ConfigureAwait(false);
-                }
-
-                if (result.Pause is { } pause)
-                {
-                    Stop(state, pause, pause == RunStatus.AwaitingAnswers
-                        ? "Waiting for answers to the questions at the top of report.md. Run again to answer them."
-                        : result.Summary);
-                    return;
-                }
-
-                if (!result.Succeeded)
-                {
-                    Stop(state, RunStatus.Failed, $"Stage '{stage.Id}' failed: {record.Error}");
-                    return;
-                }
+                return;
             }
 
-            if (string.Equals(stage.Id, options.UntilStage, StringComparison.OrdinalIgnoreCase))
+            var planReview = await StepAsync(run, Phases.PlanReviewGate).ConfigureAwait(false);
+            if (planReview == Outcome.Stopped)
             {
-                Stop(state, RunStatus.Paused, $"Stopped after '{stage.Id}' as requested; run again to continue.");
+                return;
+            }
+
+            if (planReview == Outcome.SentBack)
+            {
+                continue;
+            }
+
+            var build = await BuildAsync(run).ConfigureAwait(false);
+            if (build == Outcome.Stopped)
+            {
+                return;
+            }
+
+            if (build == Outcome.Done)
+            {
+                break;
+            }
+        }
+
+        // Ship steps cannot send work back: their agents get no plan-problem tool and the CI fix passes the gate itself.
+        foreach (var id in Phases.Ship.Append(Phases.Wrapup))
+        {
+            if (await StepAsync(run, id).ConfigureAwait(false) != Outcome.Done)
+            {
                 return;
             }
         }
 
-        state.Status = RunStatus.Succeeded;
-        _log($"Run {state.RunId} completed.");
+        run.State.Status = RunStatus.Succeeded;
+        _log($"Run {run.State.RunId} completed.");
     }
 
+    /// <summary>
+    /// Provision, plan and clarify until the clarifier finds nothing material open. Answers to its questions add a plan
+    /// revision, which sends the loop round again: the planner revises (or rewrites) and the clarifier looks again.
+    /// </summary>
+    private async Task<Outcome> UnderstandAsync(RunScope run)
+    {
+        while (true)
+        {
+            if (run.State.PlanRevisions.Count > 0)
+            {
+                ResetForRevisedPlan(run.State);
+            }
+
+            var outcome = Outcome.Done;
+            foreach (var id in Phases.Understand)
+            {
+                outcome = await StepAsync(run, id).ConfigureAwait(false);
+                if (outcome != Outcome.Done)
+                {
+                    break;
+                }
+            }
+
+            if (outcome != Outcome.SentBack)
+            {
+                return outcome;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Implement and verify, then the code review gate. Targets the gate sends back run Build again (their steps are
+    /// already marked); a Build agent's plan problem sends the whole run back to Understand instead.
+    /// </summary>
+    private async Task<Outcome> BuildAsync(RunScope run)
+    {
+        var steps = Phases.Build.Append(Phases.CodeReviewGate).ToList();
+        while (true)
+        {
+            // A step any target still needs runs again; per-target status is in run.json, so this holds after a restart.
+            Reset(run.State, steps.Where(step => run.State.Targets.Any(t => t.Status is not (StepStatus.Skipped or StepStatus.Held)
+                && t.Steps.TryGetValue(step, out var status) && status != StepStatus.Succeeded)));
+
+            var outcome = Outcome.Done;
+            foreach (var id in steps)
+            {
+                outcome = await StepAsync(run, id).ConfigureAwait(false);
+                if (outcome != Outcome.Done)
+                {
+                    break;
+                }
+            }
+
+            if (outcome != Outcome.SentBack || run.State.PlanRevisions.Count > 0)
+            {
+                return outcome;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Runs one step unless config disabled it or it already succeeded. Open questions are asked first; a step that
+    /// stopped for answers runs again once they are in, unless the answers revise the plan, which sends the flow back.
+    /// </summary>
+    private async Task<Outcome> StepAsync(RunScope run, string id)
+    {
+        var state = run.State;
+        var definition = _config.Stages.GetValueOrDefault(id);
+        if (definition is not { Enabled: true })
+        {
+            return Outcome.Done;
+        }
+
+        var record = state.GetOrAddStage(id);
+        if (record.Status != StepStatus.Succeeded)
+        {
+            StageContext? context = null;
+            context = new StageContext
+            {
+                Config = _config, State = state, Store = run.Store, RunDirectory = run.RunDirectory, TempDirectory = run.TempDirectory,
+                Policy = run.Policy, Agent = _agent, Commands = run.Commands, Targets = ResolveTargets(state),
+                Pipeline = run.Enabled, Stage = definition, Log = _log,
+            };
+
+            if (!await AnswerOpenQuestionsAsync(context, run.CancellationToken).ConfigureAwait(false))
+            {
+                Stop(state, RunStatus.AwaitingAnswers, "Waiting for answers to the questions at the top of report.md. Run again to answer them.");
+                return Outcome.Stopped;
+            }
+
+            var stage = _stages.First(s => s.Id == id);
+            var result = await ExecuteAsync(stage, context, record, run.CancellationToken).ConfigureAwait(false);
+            // Bounded, in case an agent keeps asking.
+            for (var rerun = 0; result.Pause == RunStatus.AwaitingAnswers && rerun < 5
+                && await AnswerOpenQuestionsAsync(context, run.CancellationToken).ConfigureAwait(false); rerun++)
+            {
+                if (state.PlanRevisions.Count > 0)
+                {
+                    return Outcome.SentBack;
+                }
+
+                result = await ExecuteAsync(stage, context, record, run.CancellationToken).ConfigureAwait(false);
+            }
+
+            if (result.Pause is { } pause)
+            {
+                Stop(state, pause, pause == RunStatus.AwaitingAnswers
+                    ? "Waiting for answers to the questions at the top of report.md. Run again to answer them."
+                    : result.Summary);
+                return Outcome.Stopped;
+            }
+
+            if (result.SentBack)
+            {
+                return Outcome.SentBack;
+            }
+
+            if (!result.Succeeded)
+            {
+                Stop(state, RunStatus.Failed, $"Step '{id}' failed: {record.Error}");
+                return Outcome.Stopped;
+            }
+        }
+
+        if (string.Equals(id, run.Options.UntilStage, StringComparison.OrdinalIgnoreCase))
+        {
+            Stop(state, RunStatus.Paused, $"Stopped after '{id}' as requested; run again to continue.");
+            return Outcome.Stopped;
+        }
+
+        return Outcome.Done;
+    }
+
+    /// <summary>
+    /// A revised plan invalidates everything decided from the old one: planning, clarifying and both gates run again,
+    /// and every target is built again on top of the commits it has (earlier review findings no longer apply).
+    /// </summary>
+    private static void ResetForRevisedPlan(RunState state)
+    {
+        Reset(state, Phases.Understand.Skip(1).Append(Phases.PlanReviewGate).Concat(Phases.Build).Append(Phases.CodeReviewGate));
+        foreach (var target in state.Targets.Where(t => t.Status is not (StepStatus.Skipped or StepStatus.Held)))
+        {
+            foreach (var step in Phases.Build.Append(Phases.CodeReviewGate).Where(target.Steps.ContainsKey))
+            {
+                target.Steps[step] = StepStatus.Pending;
+            }
+
+            target.OpenFindings = [];
+            target.ReviewRounds = 0;
+        }
+    }
+
+    /// <summary>Marks steps to run again.</summary>
+    private static void Reset(RunState state, IEnumerable<string> ids)
+    {
+        foreach (var record in state.Stages.Where(s => ids.Contains(s.Id)))
+        {
+            record.Status = StepStatus.Pending;
+        }
+    }
     private void Stop(RunState state, RunStatus status, string message)
     {
         state.Status = status;
@@ -199,6 +370,10 @@ public sealed class RelayEngine
         {
             result = StageResult.WaitForAnswers(ex.Message);
         }
+        catch (PlanProblemException ex)
+        {
+            result = StageResult.SendBack(ex.Message);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             result = StageResult.Fail(ex.Message);
@@ -213,12 +388,13 @@ public sealed class RelayEngine
 
         record.Summary = result.Summary;
         record.Evidence = result.Evidence.Select(e => Path.GetRelativePath(context.RunDirectory, e)).ToList();
-        record.Status = result.Succeeded ? StepStatus.Succeeded : result.Pause is not null ? StepStatus.Pending : StepStatus.Failed;
-        record.Error = result.Succeeded || result.Pause is not null ? null : result.Summary;
+        var waits = result.Pause is not null || result.SentBack;
+        record.Status = result.Succeeded ? StepStatus.Succeeded : waits ? StepStatus.Pending : StepStatus.Failed;
+        record.Error = result.Succeeded || waits ? null : result.Summary;
         record.EndedAt = DateTimeOffset.UtcNow;
         context.Save();
         ReportWriter.Write(context.State, context.RunDirectory);
-        _log($"[{stage.Id}] {(result.Succeeded ? "done" : result.Pause is not null ? "waiting" : "failed")}: {result.Summary}");
+        _log($"[{stage.Id}] {(result.Succeeded ? "done" : result.SentBack ? "sent back" : result.Pause is not null ? "waiting" : "failed")}: {result.Summary}");
         return result;
     }
 
@@ -309,9 +485,12 @@ public sealed class RelayEngine
             throw new InvalidOperationException($"Unknown stage(s) in config: {string.Join(", ", unknown)}. Known: {string.Join(", ", _stages.Select(s => s.Id))}.");
         }
 
-        if (!_config.Stages.Values.Any(s => s.Enabled))
+        var required = _stages.Select(s => s.Id).Except(Phases.Optional)
+            .Where(id => _config.Stages.GetValueOrDefault(id) is not { Enabled: true }).ToList();
+        if (required.Count > 0)
         {
-            throw new InvalidOperationException("No stages are enabled.");
+            throw new InvalidOperationException(
+                $"{string.Join(", ", required)} cannot be disabled: only {string.Join(", ", Phases.Optional)} can.");
         }
     }
 

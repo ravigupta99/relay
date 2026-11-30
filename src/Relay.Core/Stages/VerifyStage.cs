@@ -32,7 +32,7 @@ public sealed class VerifyStage : IStage
 
     /// <summary>
     /// Runs the checks with a bounded fix loop and records the result on the target: Steps["verify"] and, on success,
-    /// VerifiedCommit. Also used by the review and CI stages after a fix, so a failed re-check is never left marked as passed.
+    /// VerifiedCommit. Also used by the CI stage after a fix, so a failed re-check is never left marked as passed.
     /// </summary>
     internal static async Task<bool> VerifyTargetAsync(StageContext context, GitOps git, TargetDefinition target,
         TargetRecord record, int fixCycles, CancellationToken cancellationToken)
@@ -42,6 +42,9 @@ public sealed class VerifyStage : IStage
         {
             var guard = await TestGuardAsync(context, git, record).ConfigureAwait(false);
             var failure = guard?.Message ?? await RunChecksAsync(context, target, record, cycle, cancellationToken).ConfigureAwait(false);
+            // SyncAsync committed every change before the checks ran, so anything they left (results, coverage files)
+            // is check output, not part of the change; removing it keeps HEAD the commit that was verified.
+            await git.ResetToAsync(record.Checkout!, record.HeadCommit!, target.Id).ConfigureAwait(false);
             if (failure is null || cycle >= fixCycles)
             {
                 if (guard is not null)
@@ -99,6 +102,7 @@ public sealed class VerifyStage : IStage
             WorkingDirectory = record.Checkout!,
             AdditionalDirectories = [context.RunDirectory],
             ReadOnlyDirectories = [.. context.Dependencies(target).Select(d => d.Record.Checkout!)],
+            Tools = AgentTools.AskQuestions | AgentTools.RecordAssumption | context.PlanProblemTool,
             Timeout = context.AgentTimeout,
             TranscriptFile = Path.Combine(context.LogsDirectory, $"agent-{label}-{target.Id}.log"),
         }, cancellationToken).ConfigureAwait(false);

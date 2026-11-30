@@ -8,15 +8,20 @@ namespace Relay.Core.Engine;
 
 /// <summary>Outcome of one stage. Evidence files must exist, or the engine fails the stage.</summary>
 /// <param name="Pause">Set when the stage stopped for answers from a human; the stage runs again afterwards.</param>
-public sealed record StageResult(bool Succeeded, string Summary, IReadOnlyList<string> Evidence, RunStatus? Pause = null)
+/// <param name="SentBack">
+/// Not a failure: a gate found something to redo, or an agent showed the plan is wrong, so the engine returns to an
+/// earlier phase (docs/DESIGN.md, "Phases, gates and back-edges").
+/// </param>
+public sealed record StageResult(bool Succeeded, string Summary, IReadOnlyList<string> Evidence, RunStatus? Pause = null, bool SentBack = false)
 {
     public static StageResult Ok(string summary, params string[] evidence) => new(true, summary, evidence);
     public static StageResult Fail(string summary, params string[] evidence) => new(false, summary, evidence);
     public static StageResult WaitForAnswers(string summary) => new(false, summary, [], RunStatus.AwaitingAnswers);
+    public static StageResult SendBack(string summary, params string[] evidence) => new(false, summary, evidence, SentBack: true);
 }
 
 /// <summary>
-/// One step of the pipeline. To add a stage: implement this, add it to BuiltInStages at its place in the order, and
+/// One step of a phase. To add a stage: implement this, add it to BuiltInStages, put its id in its phase in Phases, and
 /// give it an entry in config/defaults.yaml. Stages must be safe to re-run after a crash (check state before doing work again).
 /// </summary>
 public interface IStage
@@ -58,7 +63,9 @@ public sealed class StageContext
     public string PlanFile => Path.Combine(RunDirectory, "plan.md");
     public string LogsDirectory => Path.Combine(RunDirectory, "logs");
     public TimeSpan AgentTimeout => TimeSpan.FromMinutes(Config.Limits.AgentTimeoutMinutes);
-    public bool ReviewConfigured => Pipeline.Any(s => s.Id == "review");
+
+    /// <summary>The plan-problem tool, for the agents of steps that can send the run back to Understand.</summary>
+    public AgentTools PlanProblemTool => Phases.CanReportPlanProblem(Stage.Id) ? AgentTools.ReportPlanProblem : AgentTools.None;
 
     /// <summary>Saves run.json. Holds the state lock so parallel targets cannot change the state mid-write.</summary>
     public void Save()
@@ -127,8 +134,9 @@ public sealed class StageContext
 
     /// <summary>
     /// Adds an agent session's time, tokens and assumptions to the stage and run totals. When the agent asked questions,
-    /// stores them and throws <see cref="AwaitingAnswersException"/>, so the engine asks a human and reruns the stage
-    /// (stages that work several targets handle it per target, see <see cref="TargetOutcomes"/>).
+    /// stores them and throws <see cref="AwaitingAnswersException"/>, so the engine asks a human and reruns the stage.
+    /// When it reported the plan wrong, stores that as a plan revision and throws <see cref="PlanProblemException"/>, so
+    /// the engine returns to Understand. Stages that work several targets handle both per target (<see cref="TargetOutcomes"/>).
     /// </summary>
     public void RecordAgent(AgentResult result, string? target = null)
     {
@@ -159,6 +167,36 @@ public sealed class StageContext
 
             Save();
             throw new AwaitingAnswersException($"[{source}] the agent asked {result.Questions.Count} question(s).");
+        }
+
+        if (result.PlanProblem is { } problem)
+        {
+            bool askHuman;
+            lock (State)
+            {
+                State.PlanRevisions.Add($"An agent ({source}) reports that the plan is wrong:\n{problem}");
+                askHuman = State.PlanProblems >= Phases.MaxPlanProblems;
+                if (askHuman)
+                {
+                    State.OpenQuestions.Add(new Question
+                    {
+                        Stage = Stage.Id,
+                        Target = target,
+                        Text = $"Agents have reported the plan wrong {State.PlanProblems} times already, and {source} reports it again:\n{problem}\nHow should the plan change?",
+                        Why = "Relay revises the plan on an agent's report only twice per run, so repeated reports cannot loop forever.",
+                        Recommendation = "Revise the plan as the agent describes.",
+                    });
+                }
+                else
+                {
+                    State.PlanProblems++;
+                }
+            }
+
+            Save();
+            throw askHuman
+                ? new AwaitingAnswersException($"[{source}] reports the plan wrong again; a human decides how it changes.")
+                : new PlanProblemException($"[{source}] reports that the plan is wrong.");
         }
     }
 

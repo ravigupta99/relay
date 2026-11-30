@@ -49,9 +49,13 @@ Task types (profiles) go there too; see [examples/profile.yaml](examples/profile
   logs/       agent transcripts and command output
 ```
 
-## Stages
+## Phases
 
-`intake → provision → clarify → plan → implement → verify → review → publish → ci → wrapup`
+```text
+intake → Understand (provision, plan, clarify) → [plan review gate] → Build (implement, verify) → [code review gate] → Ship (publish, ci) → wrapup
+```
+
+Each phase loops until its gate passes. Relay drafts a plan against the repositories first, then asks you what the plan leaves open (starting with whether it understood the work item at all); your answers revise the plan, and the loop repeats until nothing material is open. After that it runs unattended. The two gates are independent read-only reviewers whose findings send the work back; they always run. An agent that finds the plan itself is wrong sends the run back to planning (at most twice; then you decide).
 
 Plain commands (git, the checks, and the Azure DevOps and GitHub connectors over `az` and `gh`) do everything that does not need judgment: work items, PRs, CI status and failure logs, pipeline runs. Agents only clarify, plan, implement, review and fix. Agents decide small, reversible choices themselves and record them; irreversible, security or contract decisions come to you. See [docs/DESIGN.md](docs/DESIGN.md) for how and why, and [docs/BACKLOG.md](docs/BACKLOG.md) for what is next.
 

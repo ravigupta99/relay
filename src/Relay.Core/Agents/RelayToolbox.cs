@@ -17,6 +17,7 @@ internal sealed class RelayToolbox
     public const string RecordAssumptionName = "relay_record_assumption";
     public const string ReviewVerdictName = "relay_review_verdict";
     public const string ProposeTargetsName = "relay_propose_targets";
+    public const string ReportPlanProblemName = "relay_report_plan_problem";
 
     public static string Shell => OperatingSystem.IsWindows() ? "PowerShell 7 (pwsh -NoProfile -Command <command>)" : "bash -lc <command>";
 
@@ -25,11 +26,13 @@ internal sealed class RelayToolbox
     private readonly List<string> _assumptions = [];
     private readonly List<TargetDefinition> _targets = [];
     private ReviewVerdict? _verdict;
+    private string? _planProblem;
 
     public IReadOnlyList<Question> Questions { get { lock (_gate) { return [.. _questions]; } } }
     public IReadOnlyList<string> Assumptions { get { lock (_gate) { return [.. _assumptions]; } } }
     public IReadOnlyList<TargetDefinition> Targets { get { lock (_gate) { return [.. _targets]; } } }
     public ReviewVerdict? Verdict { get { lock (_gate) { return _verdict; } } }
+    public string? PlanProblem { get { lock (_gate) { return _planProblem; } } }
 
     /// <summary>Adds an assumption that did not come through a tool (the SDK's own ask-the-user tool, answered unattended).</summary>
     public void AddAssumption(string text)
@@ -75,9 +78,20 @@ internal sealed class RelayToolbox
         {
             result.Add(Define(ProposeTargets, ProposeTargetsName, terminal: false, $"""
                 Name the repositories (targets) this work needs. Relay clones each one, gives it its own branch, worktree
-                and agent, runs its checks, has it reviewed, and opens a draft pull request for people to review. Relay runs each
-                check command as-is with {Shell} in the target checkout, so write it for that shell. Prefer the
+                and agent, runs its checks, has it reviewed, and opens a draft pull request for people to review. Relay
+                runs each check command as-is with {Shell} in the target checkout, so write it for that shell. Prefer the
                 repository's own build and test commands; for criteria tests cannot cover, write a short deterministic check.
+                """));
+        }
+
+        if (tools.HasFlag(AgentTools.ReportPlanProblem))
+        {
+            result.Add(Define(ReportPlanProblem, ReportPlanProblemName, terminal: true, """
+                Report that the plan itself is wrong, then end your turn: following it would produce the wrong result
+                (a requirement or standard it misreads, a repository or component it misses, an approach the code shows
+                cannot work). Relay sends the run back to planning with your report, and the work is redone against the
+                revised plan. Do not use it for problems you can fix within the plan, or for decisions a human must make
+                (ask those). Give the evidence: files, lines, documentation, command output.
                 """));
         }
 
@@ -184,6 +198,19 @@ internal sealed class RelayToolbox
         }
 
         return $"Recorded {valid.Count} target(s).";
+    }
+
+    private string ReportPlanProblem(
+        [Description("What in the plan is wrong and what it should say instead.")] string problem,
+        [Description("The evidence: files and lines, documentation, command output.")] string evidence)
+    {
+        if (string.IsNullOrWhiteSpace(problem) || string.IsNullOrWhiteSpace(evidence))
+        {
+            throw new ArgumentException("Give both the problem and the evidence for it.");
+        }
+
+        lock (_gate) { _planProblem = $"{problem.Trim()}\nEvidence: {evidence.Trim()}"; }
+        return "Reported. Relay will revise the plan. End your turn now.";
     }
 
     internal sealed record AskedQuestion(

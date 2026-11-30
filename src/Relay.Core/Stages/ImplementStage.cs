@@ -8,7 +8,8 @@ namespace Relay.Core.Stages;
 /// <summary>
 /// The crew: one agent per target, each inside its own checkout, running in parallel up to the configured limit. A
 /// target starts only after the targets it depends on are implemented, and its agent can read their checkouts. A target
-/// whose agent asks questions waits for the answers while the other targets carry on.
+/// whose agent asks questions waits for the answers while the other targets carry on. A target the code review gate sent
+/// back gets a fix agent for the findings instead; after a plan revision, the implementer reworks the branch it has.
 /// </summary>
 public sealed class ImplementStage : IStage
 {
@@ -83,6 +84,25 @@ public sealed class ImplementStage : IStage
     private async Task<bool> ImplementAsync(StageContext context, GitOps git,
         TargetDefinition target, TargetRecord record, CancellationToken cancellationToken)
     {
+        if (record.OpenFindings.Count > 0)
+        {
+            // Sent back by the code review gate: a fix agent addresses the findings on top of the work already done.
+            var fixedIt = await VerifyStage.FixAsync(context, git, target, record, $"review-fix-{record.ReviewRounds}",
+                "An independent reviewer found blocking issues:\n" + string.Join("\n", record.OpenFindings), cancellationToken).ConfigureAwait(false);
+            if (fixedIt)
+            {
+                lock (context.State)
+                {
+                    record.Steps[Id] = StepStatus.Succeeded;
+                    record.Status = StepStatus.Running;
+                }
+
+                context.Save();
+            }
+
+            return fixedIt;
+        }
+
         var result = await context.Agent.RunAsync(new AgentRequest
         {
             Label = $"implement:{target.Id}",
@@ -90,6 +110,7 @@ public sealed class ImplementStage : IStage
             WorkingDirectory = record.Checkout!,
             AdditionalDirectories = [context.RunDirectory],
             ReadOnlyDirectories = [.. context.Dependencies(target).Select(d => d.Record.Checkout!)],
+            Tools = AgentTools.AskQuestions | AgentTools.RecordAssumption | context.PlanProblemTool,
             Timeout = context.AgentTimeout,
             TranscriptFile = Path.Combine(context.LogsDirectory, $"agent-implement-{target.Id}.log"),
         }, cancellationToken).ConfigureAwait(false);

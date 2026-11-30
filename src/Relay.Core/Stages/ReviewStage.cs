@@ -6,13 +6,14 @@ using Relay.Core.Runs;
 namespace Relay.Core.Stages;
 
 /// <summary>
-/// Rubber-duck review: a separate, read-only agent reviews each target's change for what checks cannot catch
-/// (missed requirements, logic errors, weakened tests, scope creep). Blocking findings go back to a fix agent,
-/// then the checks and the review run again, up to 'review_cycles' times.
+/// The code review gate, per target: a separate, read-only agent that did not write the change reviews it for what the
+/// checks cannot catch (missed requirements, logic errors, weakened tests, scope creep, work nothing requires). The
+/// reviewer never fixes anything. Blocking findings send the target back to Build, where a fix agent addresses them and
+/// verify runs again, up to 'review_cycles' times; after that the target fails.
 /// </summary>
 public sealed class ReviewStage : IStage
 {
-    public string Id => "review";
+    public string Id => Phases.CodeReviewGate;
 
     public async Task<StageResult> ExecuteAsync(StageContext context, CancellationToken cancellationToken)
     {
@@ -25,115 +26,128 @@ public sealed class ReviewStage : IStage
         {
             await outcomes.RunAsync(record, async () =>
             {
-                var (ok, transcript) = await ReviewTargetAsync(context, git, target, record, reviewCycles, cancellationToken).ConfigureAwait(false);
+                if (Phases.Build.Any(step => record.Steps.GetValueOrDefault(step) != StepStatus.Succeeded))
+                {
+                    // Already sent back (this review was rerun after answers, or the run restarted): Build goes first.
+                    outcomes.SendBack(record, record.Note ?? "Build has not finished");
+                    return true;
+                }
+
+                await VerifyStage.SyncAsync(context, git, target, record).ConfigureAwait(false);
+                if (record.VerifiedCommit != record.HeadCommit)
+                {
+                    // Only verified commits are reviewed; Build verifies this one first, and no review round is used.
+                    SendBackToBuild(context, record, "verify");
+                    outcomes.SendBack(record, "checks have not passed on the commit to review");
+                    return true;
+                }
+
+                var (pass, transcript) = await ReviewOnceAsync(context, git, target, record, cancellationToken).ConfigureAwait(false);
                 if (transcript is not null)
                 {
                     evidence.Add(transcript);
                 }
 
-                if (ok)
+                if (pass is true)
                 {
                     record.Steps[Id] = StepStatus.Succeeded;
                     context.Save();
+                    return true;
                 }
 
-                return ok;
+                if (pass is false && record.ReviewRounds < reviewCycles)
+                {
+                    record.ReviewRounds++;
+                    SendBackToBuild(context, record, Phases.Build);
+                    outcomes.SendBack(record, $"{record.OpenFindings.Count} blocking finding(s) go to a fix agent (round {record.ReviewRounds}/{reviewCycles})");
+                    return true;
+                }
+
+                return false;
             }).ConfigureAwait(false);
         }
 
-        return outcomes.Result("review passed", "review found blocking issues for", [.. evidence]);
+        return outcomes.Result("review passed", "review did not pass for", [.. evidence]);
+    }
+
+    /// <summary>Marks the Build steps the target must run again; the engine returns to Build for it.</summary>
+    private static void SendBackToBuild(StageContext context, TargetRecord record, params string[] steps)
+    {
+        lock (context.State)
+        {
+            foreach (var step in steps)
+            {
+                record.Steps[step] = StepStatus.Pending;
+            }
+        }
     }
 
     /// <summary>
-    /// Reviews BaseCommit..HEAD; on blocking findings, fixes, re-checks and reviews again up to <paramref name="reviewCycles"/>.
-    /// Never reviews a commit the checks have not passed. Sets ReviewedCommit on success. Also used by the CI stage.
+    /// One review of BaseCommit..HEAD, which the checks must already have passed. Returns true when it passes (and sets
+    /// ReviewedCommit), false on blocking findings (kept in OpenFindings for the fix agent and the next reviewer), and
+    /// null when the review could not be done. Also used by the CI stage before it pushes a fix.
     /// </summary>
-    internal static async Task<(bool Ok, string? Transcript)> ReviewTargetAsync(StageContext context, GitOps git, TargetDefinition target,
-        TargetRecord record, int reviewCycles, CancellationToken cancellationToken)
+    internal static async Task<(bool? Pass, string? Transcript)> ReviewOnceAsync(StageContext context, GitOps git, TargetDefinition target,
+        TargetRecord record, CancellationToken cancellationToken)
     {
-        string? transcript = null;
-        await VerifyStage.SyncAsync(context, git, target, record).ConfigureAwait(false);
-        if (record.VerifiedCommit != record.HeadCommit
-            && !await VerifyStage.VerifyTargetAsync(context, git, target, record, fixCycles: 1, cancellationToken).ConfigureAwait(false))
+        var head = record.HeadCommit!;
+        if (record.VerifiedCommit != head)
         {
-            record.Note = "checks fail on the commit to review";
-            return (false, transcript);
+            record.Note = "checks have not passed on the commit to review";
+            return (null, null);
         }
 
-        for (var cycle = 0; ; cycle++)
+        if (head == record.BaseCommit)
         {
-            var head = record.HeadCommit!;
-            if (head == record.BaseCommit)
-            {
-                record.Note = "no changes to review";
-                record.ReviewedCommit = head;
-                return (true, transcript);
-            }
+            record.Note = "no changes to review";
+            record.ReviewedCommit = head;
+            return (true, null);
+        }
 
-            transcript = Path.Combine(context.LogsDirectory, $"agent-review-{target.Id}-{cycle}.log");
-            var changedFiles = await git.ChangedFilesAsync(record.Checkout!, record.BaseCommit!, head, target.Id).ConfigureAwait(false);
-            var result = await context.Agent.RunAsync(new AgentRequest
-            {
-                Label = $"review:{target.Id}",
-                Prompt = Prompts.Review(context, target, record, changedFiles),
-                WorkingDirectory = record.Checkout!,
-                ReadOnlyDirectories = [context.RunDirectory, .. context.Dependencies(target).Select(d => d.Record.Checkout!)],
-                Tools = AgentTools.AskQuestions | AgentTools.RecordAssumption | AgentTools.ReviewVerdict,
-                Timeout = context.AgentTimeout,
-                ReadOnly = true,
-                TranscriptFile = transcript,
-            }, cancellationToken).ConfigureAwait(false);
-            // Backstop for the read-only rule: anything the reviewer changed is thrown away (before RecordAgent, which
-            // throws when the reviewer asked a question, so a rerun never commits a reviewer's edits).
-            if (await git.HeadAsync(record.Checkout!, target.Id).ConfigureAwait(false) != head || !await git.IsCleanAsync(record.Checkout!, target.Id).ConfigureAwait(false))
-            {
-                await git.ResetToAsync(record.Checkout!, head, target.Id).ConfigureAwait(false);
-                context.Log($"[review] {target.Id}: reviewer changed the checkout; changes discarded");
-            }
+        var transcript = Path.Combine(context.LogsDirectory, $"agent-review-{target.Id}-{record.ReviewRounds}.log");
+        var changedFiles = await git.ChangedFilesAsync(record.Checkout!, record.BaseCommit!, head, target.Id).ConfigureAwait(false);
+        var result = await context.Agent.RunAsync(new AgentRequest
+        {
+            Label = $"review:{target.Id}",
+            Prompt = Prompts.Review(context, target, record, changedFiles),
+            WorkingDirectory = record.Checkout!,
+            ReadOnlyDirectories = [context.RunDirectory, .. context.Dependencies(target).Select(d => d.Record.Checkout!)],
+            Tools = AgentTools.AskQuestions | AgentTools.RecordAssumption | AgentTools.ReviewVerdict | context.PlanProblemTool,
+            Timeout = context.AgentTimeout,
+            ReadOnly = true,
+            TranscriptFile = transcript,
+        }, cancellationToken).ConfigureAwait(false);
+        // Backstop for the read-only rule: anything the reviewer changed is thrown away (before RecordAgent, which
+        // throws when the reviewer asked a question, so a rerun never commits a reviewer's edits).
+        if (await git.HeadAsync(record.Checkout!, target.Id).ConfigureAwait(false) != head || !await git.IsCleanAsync(record.Checkout!, target.Id).ConfigureAwait(false))
+        {
+            await git.ResetToAsync(record.Checkout!, head, target.Id).ConfigureAwait(false);
+            context.Log($"[review] {target.Id}: reviewer changed the checkout; changes discarded");
+        }
 
-            context.RecordAgent(result, target.Id);
+        context.RecordAgent(result, target.Id);
+        if (!result.Completed)
+        {
+            record.Note = "review did not complete: " + result.Error;
+            return (null, transcript);
+        }
 
-            if (!result.Completed)
-            {
-                record.Note = "review did not complete: " + result.Error;
-                return (false, transcript);
-            }
-
-            if (result.Verdict is { Pass: true })
-            {
-                record.Note = null;
-                record.ReviewedCommit = head;
-                record.OpenFindings = [];
-                return (true, transcript);
-            }
-
-            var findings = result.Verdict?.ToString() ?? $"The reviewer gave no verdict ({RelayToolbox.ReviewVerdictName} was not called). Its last message:\n{Prompts.Tail(result.FinalMessage)}";
-            record.Note = "review: " + Prompts.FirstLine(findings);
-            // Kept across cycles and invocations: the next reviewer must confirm each one is resolved, so a blocking
-            // finding is never dropped just because a fresh reviewer happened not to look there.
-            if (result.Verdict is not null)
-            {
-                record.OpenFindings = [.. result.Verdict.Findings.Where(f => f.Blocking)];
-            }
-
+        if (result.Verdict is { Pass: true })
+        {
+            record.Note = null;
+            record.ReviewedCommit = head;
+            record.OpenFindings = [];
             context.Save();
-            if (cycle >= reviewCycles)
-            {
-                return (false, transcript);
-            }
-
-            context.Log($"[review] {target.Id}: blocking findings, fix cycle {cycle + 1}/{reviewCycles}");
-            if (!await VerifyStage.FixAsync(context, git, target, record, $"review-fix-{cycle + 1}",
-                "An independent reviewer found blocking issues:\n" + Prompts.Tail(findings), cancellationToken).ConfigureAwait(false))
-            {
-                return (false, transcript);
-            }
-
-            if (!await VerifyStage.VerifyTargetAsync(context, git, target, record, fixCycles: 1, cancellationToken).ConfigureAwait(false))
-            {
-                record.Note = "checks failed after the review fix";
-                return (false, transcript);
-            }
+            return (true, transcript);
         }
+
+        // Kept across rounds and invocations: the next reviewer must confirm each one is resolved, so a blocking finding
+        // is never dropped just because a fresh reviewer happened not to look there.
+        record.OpenFindings = result.Verdict is null
+            ? [new ReviewFinding(true, "", $"The reviewer gave no verdict ({RelayToolbox.ReviewVerdictName} was not called). Its last message:\n{Prompts.Tail(result.FinalMessage)}", null)]
+            : [.. result.Verdict.Findings.Where(f => f.Blocking)];
+        record.Note = "review: " + Prompts.FirstLine(record.OpenFindings[0].ToString());
+        context.Save();
+        return (false, transcript);
     }
 }

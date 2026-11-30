@@ -126,6 +126,7 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
                 Questions = toolbox.Questions,
                 Verdict = toolbox.Verdict,
                 ProposedTargets = toolbox.Targets,
+                PlanProblem = toolbox.PlanProblem,
             };
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)

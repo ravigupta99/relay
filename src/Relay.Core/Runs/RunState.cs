@@ -45,6 +45,18 @@ public sealed class RunState
     /// <summary>Clarify rounds asked so far.</summary>
     public int ClarifyRounds { get; set; }
 
+    /// <summary>
+    /// Why the plan must change before the run goes on: answers that affect it, plan review findings, or a Build agent's
+    /// report that the plan is wrong. While any is pending the run is back in the Understand phase; the planner clears them.
+    /// </summary>
+    public List<string> PlanRevisions { get; set; } = [];
+
+    /// <summary>Times the plan review gate sent the plan back; after 'review_cycles' its findings go to a human.</summary>
+    public int PlanReviews { get; set; }
+
+    /// <summary>Times a Build agent sent the run back to Understand; after two the next report goes to a human.</summary>
+    public int PlanProblems { get; set; }
+
     /// <summary>Messages for people, kept as drafts (shown in the report) unless policy allows sending.</summary>
     public Dictionary<string, string> Drafts { get; set; } = [];
     public UsageTotals Usage { get; set; } = new();
@@ -152,6 +164,9 @@ public sealed class TargetRecord
 
     /// <summary>Blocking findings of the last failed review; the next reviewer must confirm each is resolved.</summary>
     public List<ReviewFinding> OpenFindings { get; set; } = [];
+
+    /// <summary>Times the code review gate sent this target back to Build; after 'review_cycles' the target fails.</summary>
+    public int ReviewRounds { get; set; }
 }
 
 /// <summary>A reviewer's finding. Blocking findings must be fixed before a human reviews the change.</summary>

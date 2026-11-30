@@ -23,6 +23,9 @@ public enum AgentTools
 
     /// <summary>relay_propose_targets: the repositories to work on, when the profile names none.</summary>
     ProposeTargets = 8,
+
+    /// <summary>relay_report_plan_problem: the plan itself is wrong; ends the agent's turn and sends the run back to planning.</summary>
+    ReportPlanProblem = 16,
 }
 
 public sealed class AgentRequest
@@ -73,6 +76,9 @@ public sealed record AgentResult
 
     /// <summary>Targets proposed by the planner (relay_propose_targets).</summary>
     public IReadOnlyList<TargetDefinition> ProposedTargets { get; init; } = [];
+
+    /// <summary>Why the plan is wrong, with the evidence (relay_report_plan_problem); null when the agent reported none.</summary>
+    public string? PlanProblem { get; init; }
     public string? Error { get; init; }
 }
 

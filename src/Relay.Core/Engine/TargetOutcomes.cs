@@ -3,14 +3,16 @@ using Relay.Core.Runs;
 namespace Relay.Core.Engine;
 
 /// <summary>
-/// Outcomes of a stage that works several targets. A target whose agent asks questions waits for the answers while
-/// the others carry on, and an error fails only that target. The stage ends with <see cref="Result"/>.
+/// Outcomes of a stage that works several targets. A target whose agent asks questions waits for the answers, and a
+/// target sent back (by a gate's findings or because its agent showed the plan is wrong) waits for that rework, while
+/// the others carry on; an error fails only that target. The stage ends with <see cref="Result"/>.
 /// </summary>
 public sealed class TargetOutcomes(StageContext context)
 {
     private readonly Lock _gate = new();
     private readonly List<TargetRecord> _failed = [];
     private readonly List<TargetRecord> _waiting = [];
+    private readonly List<TargetRecord> _sentBack = [];
 
     /// <summary>Runs one target's work. Work that returns false or throws fails the target.</summary>
     public async Task RunAsync(TargetRecord record, Func<Task<bool>> work)
@@ -27,6 +29,10 @@ public sealed class TargetOutcomes(StageContext context)
         catch (AwaitingAnswersException)
         {
             Wait(record, "waiting for answers");
+        }
+        catch (PlanProblemException)
+        {
+            SendBack(record, "the plan is being revised");
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -48,9 +54,16 @@ public sealed class TargetOutcomes(StageContext context)
         Set(record, StepStatus.Pending, note, _waiting);
     }
 
+    /// <summary>Leaves the target's step pending and sends the stage back to an earlier phase for rework.</summary>
+    public void SendBack(TargetRecord record, string note)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        Set(record, StepStatus.Pending, note, _sentBack);
+    }
+
     /// <summary>
-    /// Fails the stage when a target failed (naming each with its note); otherwise pauses it when a target waits;
-    /// otherwise succeeds.
+    /// Fails the stage when a target failed (naming each with its note); otherwise pauses it when a target waits for
+    /// answers; otherwise sends it back when a target was sent back; otherwise succeeds.
     /// </summary>
     public StageResult Result(string summary, string failure, params string[] evidence)
     {
@@ -60,6 +73,7 @@ public sealed class TargetOutcomes(StageContext context)
             var failed = string.Join(", ", _failed.Select(r => r.Note is null ? r.Id : $"{r.Id} ({r.Note})"));
             return _failed.Count > 0 ? StageResult.Fail($"{failure}: {failed}" + (waiting.Length == 0 ? "" : "; " + waiting), evidence)
                 : _waiting.Count > 0 ? new StageResult(false, waiting, evidence, RunStatus.AwaitingAnswers)
+                : _sentBack.Count > 0 ? StageResult.SendBack($"sent back for rework: {string.Join(", ", _sentBack.Select(r => $"{r.Id} ({r.Note})"))}", evidence)
                 : StageResult.Ok(summary, evidence);
         }
     }

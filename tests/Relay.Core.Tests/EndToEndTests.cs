@@ -58,10 +58,12 @@ public sealed class EndToEndTests
         Assert.AreEqual(RunStatus.Succeeded, second.Status, second.Message);
         StringAssert.Contains(agent.LastPrompt["plan"], "Which greeting?", "the clarify decision reaches later agents");
         StringAssert.Contains(agent.LastPrompt["implement:app"], "keep the name", "a mid-run answer reaches the rerun agent");
-        CollectionAssert.AreEqual(new[] { "clarify", "clarify", "plan", "plan", "plan-review", "implement:app", "implement:app", "review:app" }, agent.Labels,
-            "the planner revises against the targets it proposed once they are cloned; completed stages never run again; a stage that asked runs again once answered");
-        StringAssert.Contains(agent.LastPrompt["plan"], "AGENTS.md", "the revising planner is pointed at the cloned target's agent guidance");
-        StringAssert.Contains(agent.LastPrompt["plan"], "Relay has now cloned the targets you proposed (app)");
+        CollectionAssert.AreEqual(new[] { "plan", "plan", "clarify", "plan", "clarify", "plan-review", "implement:app", "implement:app", "review:app" }, agent.Labels,
+            "the plan comes first and is revised against the target it proposed once cloned; the clarifier's answers send it back for "
+            + "revision; completed steps never run again; a step that asked runs again once answered");
+        StringAssert.Contains(agent.LastPrompt["plan"], "AGENTS.md", "the planner is pointed at the cloned target's agent guidance");
+        StringAssert.Contains(agent.LastPrompt["plan"], "rewrite the plan from the beginning", "answers that correct the understanding make the planner start over");
+        StringAssert.Contains(agent.LastPrompt["clarify"], "plan.md", "the clarifier reads the draft plan");
         Assert.IsTrue(agent.ReviewWasReadOnly);
         Assert.HasCount(2, second.Invocations);
         Assert.HasCount(2, second.Decisions);
@@ -94,14 +96,15 @@ public sealed class EndToEndTests
             _ => null,
         });
 
-        var state = await Run(config, workItem, agent, new ScriptedHuman(answer: true), until: "plan");
+        var state = await Run(config, workItem, agent, new ScriptedHuman(answer: true), until: "plan_review");
 
         Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
         var checkout = state.Targets.Single().Checkout!;
         StringAssert.Contains(agent.LastPrompt["clarify"], checkout, "clarify sees the provisioned checkout");
         StringAssert.Contains(agent.LastPrompt["clarify"], "AGENTS.md", "and the repository's own agent guidance");
         StringAssert.Contains(agent.LastPrompt["plan"], "Follow the release policy at https://example.com/policy.", "profile instructions reach every agent");
-        CollectionAssert.AreEqual(new[] { "clarify", "plan", "plan-review", "plan", "plan-review" }, agent.Labels, "a blocking plan finding sends the plan back once");
+        CollectionAssert.AreEqual(new[] { "plan", "clarify", "plan-review", "plan", "clarify", "plan-review" }, agent.Labels,
+            "a blocking plan finding sends the run back to Understand once: the planner revises and the clarifier looks again");
         StringAssert.Contains(agent.LastPrompt["plan"], "the plan ignores AGENTS.md's release rule");
     }
     [TestMethod]
@@ -143,13 +146,46 @@ public sealed class EndToEndTests
             _ => null,
         });
 
-        var state = await Run(config, workItem, agent, new ScriptedHuman(answer: true), until: "plan");
+        var state = await Run(config, workItem, agent, new ScriptedHuman(answer: true), until: "plan_review");
 
         Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
-        CollectionAssert.AreEqual(new[] { "clarify", "plan", "plan", "plan", "plan-review" }, agent.Labels,
+        CollectionAssert.AreEqual(new[] { "plan", "plan", "plan", "clarify", "plan-review" }, agent.Labels,
             "each newly proposed target is cloned and planned against before the critic runs");
         CollectionAssert.AreEqual(new[] { "app" }, state.Targets.Select(t => t.Id).ToArray(), "the dropped target leaves the run");
         Assert.IsFalse(Directory.Exists(Path.Combine(config.Workspace, "worktrees", state.RunId, "guess")), "and so does its worktree");
+    }
+
+    [TestMethod]
+    public async Task ImplementerThatShowsThePlanIsWrong_SendsTheRunBackToPlanning_TwiceAtMost_ThenAHumanDecides()
+    {
+        var (config, workItem, remote) = await ArrangeAsync();
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("clarify", _) => Reply("Clear."),
+            ("implement:app", <= 3) => await Task.FromResult(Reply("stopped") with { PlanProblem = $"report {call}: the plan edits a file that does not exist" }),
+            _ => null,
+        });
+
+        var state = await Run(config, workItem, agent, new ScriptedHuman(answer: true));
+
+        Assert.AreEqual(RunStatus.Succeeded, state.Status, state.Message);
+        Assert.AreEqual(2, state.PlanProblems, "two reports send the run back on their own");
+        StringAssert.Contains(state.Decisions.Single().Question, "report 3", "the third goes to a human");
+        Assert.AreEqual(4, agent.Labels.Count(l => l == "implement:app"));
+        Assert.AreEqual(4, agent.Labels.Count(l => l == "plan-review"), "the first plan and each of the three revisions pass the plan review gate");
+        StringAssert.Contains(agent.LastPrompt["plan"], "report 3: the plan edits a file that does not exist", "the report reaches the planner");
+    }
+
+    [TestMethod]
+    public async Task StepsLaterStepsDependOn_IncludingBothReviewGates_CannotBeDisabled()
+    {
+        var (config, workItem, remote) = await ArrangeAsync();
+        config.Stages["review"].Enabled = false;
+        config.Stages["verify"].Enabled = false;
+
+        var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Run(config, workItem, new ScriptedAgent(remote), new ScriptedHuman(answer: true)));
+
+        StringAssert.Contains(error.Message, "verify, review cannot be disabled");
     }
 
     [TestMethod]
@@ -160,7 +196,8 @@ public sealed class EndToEndTests
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
             ("review:app", 1) => Verdict(pass: false, "hello.txt should say more."),
-            ("review-fix-1:app", _) => Run(() => File.Delete(hello(request))),
+            // The fix still changes something, but breaks the check; the verify fix cycles do not repair it the first time.
+            ("review-fix-1:app", _) => Run(() => { File.Delete(hello(request)); File.WriteAllText(Path.Combine(request.WorkingDirectory, "other.txt"), "x\n"); }),
             ("fix-1:app", 2) => await Write(hello(request)),
             _ => null,
         });
@@ -180,6 +217,40 @@ public sealed class EndToEndTests
         Assert.AreEqual(target.HeadCommit, target.ReviewedCommit);
         Assert.IsTrue((await Git(_root, "--git-dir", remote, "cat-file", "-e", $"{target.HeadCommit}:hello.txt")).Succeeded, "the published commit passed the checks");
         Assert.IsTrue((await Git(_root, "--git-dir", remote, "merge-base", "--is-ancestor", target.HeadCommit!, target.Branch!)).Succeeded);
+    }
+
+    [TestMethod]
+    public async Task TargetTheCodeReviewGateSendsBack_IsFixedBeforeItIsReviewedAgain_EvenAfterARestart()
+    {
+        var (config, workItem, remote) = await ArrangeAsync();
+        config.Stages["clarify"].Enabled = false;
+        // The check also writes a results file, as many test runners do; it is check output, not part of the change.
+        var check = OperatingSystem.IsWindows()
+            ? "Set-Content results.txt (Get-Date -Format o); if (!(Test-Path hello.txt)) { exit 1 }"
+            : "date > results.txt; test -f hello.txt";
+        TargetDefinition Target(string id) => new() { Id = id, Repo = remote, Checks = [new Check { Name = "hello", Command = check }] };
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("review:a", 1) => Verdict(pass: false, "hello.txt needs a newline at the end."),
+            ("review:b", 1) => await Task.FromResult(Ask("Keep the greeting informal?", "yes")),
+            _ => null,
+        }, targets: [Target("a"), Target("b")]);
+
+        var first = await Run(config, workItem, agent, new ScriptedHuman(answer: false));
+
+        Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status, first.Message);
+        Assert.AreEqual(StepStatus.Pending, first.Targets.Single(t => t.Id == "a").Steps["implement"], "the gate sent a back to Build");
+
+        var second = await Run(config, workItem, agent, new ScriptedHuman(answer: true));
+
+        Assert.AreEqual(RunStatus.Succeeded, second.Status, second.Message);
+        CollectionAssert.Contains(agent.Labels, "review-fix-1:a", "the findings went to a fix agent");
+        Assert.IsLessThan(agent.Labels.LastIndexOf("review:a"), agent.Labels.IndexOf("review-fix-1:a"), "a is fixed before it is reviewed again");
+        foreach (var target in second.Targets)
+        {
+            Assert.IsFalse((await Git(_root, "--git-dir", remote, "cat-file", "-e", $"{target.Branch}:results.txt")).Succeeded,
+                "check output is never committed or published");
+        }
     }
 
     [TestMethod]

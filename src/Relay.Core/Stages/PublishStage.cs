@@ -37,7 +37,7 @@ public sealed class PublishStage : IStage
         return StageResult.Ok($"{published} target(s) published");
     }
 
-    /// <summary>Pushes the target's recorded HeadCommit, which must have passed the checks (and the review, when configured).</summary>
+    /// <summary>Pushes the target's recorded HeadCommit, which must have passed the checks and the code review gate.</summary>
     internal static async Task PublishTargetAsync(StageContext context, GitOps git, TargetDefinition target,
         TargetRecord record, CancellationToken cancellationToken)
     {
@@ -48,9 +48,9 @@ public sealed class PublishStage : IStage
             throw new InvalidOperationException($"{target.Id}: the checks have not passed on {head[..8]}; refusing to publish it.");
         }
 
-        if (context.ReviewConfigured && record.ReviewedCommit != head)
+        if (record.ReviewedCommit != head)
         {
-            throw new InvalidOperationException($"{target.Id}: {head[..8]} has not passed review; refusing to publish it.");
+            throw new InvalidOperationException($"{target.Id}: {head[..8]} has not passed the code review gate; refusing to publish it.");
         }
 
         var decision = context.Policy.EvaluatePush(branch);

@@ -1,23 +1,27 @@
 # Relay built-in defaults. Your relay.yaml overrides any key it sets (maps merge, lists replace).
 
-# Stages always run in this order. Set `enabled: false` to skip one, for example in relay.yaml:
-#   stages: { clarify: { enabled: false } }
+# Steps grouped into phases; each phase loops until its gate passes (docs/DESIGN.md, "Phases, gates and back-edges").
+# Only clarify, publish, ci and wrapup can be disabled, for example in relay.yaml:   stages: { clarify: { enabled: false } }
+# Every other step, including both gates (plan_review and review), always runs: later steps depend on it.
 stages:
   intake: {}         # read the work item, pick a profile
-  provision: {}      # git: clone and branch each target, so clarify and plan can read the repositories and their guidance
-  clarify:           # an agent grills you on open decisions before planning; asks nothing when the work item is clear
-    with: { max_rounds: "3" }
-  plan:              # agent: researches standards and plans; a read-only critic reviews plan.md; proposes targets when the profile names none
+  # Understand: loops until nothing material is open
+  provision: {}      # git: clone and branch each target, so the planner and clarifier read the repositories and their guidance
+  plan: {}           # agent: researches standards and writes plan.md; proposes targets when the profile names none, then reads their clones
+  clarify:           # agent: grills you over the work item and the draft plan; confirms its understanding first; answers revise the plan
+    with: { max_rounds: "10" }
+  plan_review:       # gate: an independent read-only critic; blocking findings send the plan back
     with: { review_cycles: "1" }
+  # Build, per target
   implement: {}      # agents: one per target, in parallel, inside its checkout
-  verify:            # run each target's checks; bounded fix loop
+  verify:            # run each target's checks and the test guard; bounded fix loop
     with: { fix_cycles: "2" }
-  review:            # rubber duck: a separate read-only reviewer; blocking findings go back for a fix
+  review:            # gate: the rubber duck, a separate read-only reviewer; blocking findings send the target back to Build
     with: { review_cycles: "1" }
+  # Ship
   publish: {}        # push and open a draft PR (or comment on the one being continued); people review and merge
-  ci: {}             # watch PR checks; bounded fix loop
+  ci: {}             # watch PR checks; bounded fix loop; a fix passes verify and the review gate before it is pushed
   wrapup: {}         # stakeholder update, drafted into the report
-
 policies:
   outbound_messages: DraftOnly   # DraftOnly: messages for people are drafted into the report; Off: none are written
   push_allow: ["relay/*"]

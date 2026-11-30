@@ -18,10 +18,11 @@ internal static class Prompts
     private static readonly string CommitBeforeAsking =
         $"Commit your work so far locally before calling {RelayToolbox.AskQuestionsName}. Do NOT push, merge or open pull requests: Relay publishes after verification.";
 
-    public static string Clarify(StageContext context) => $"""
-        You are Relay's clarifying agent. {Unattended} Before anyone plans or writes code, find the decisions this work
-        item leaves open. Load the grilling skill first and follow its method: map the design tree and ask only the
-        current frontier. Do not modify anything.
+    public static string Clarify(StageContext context, bool firstRound) => $"""
+        You are Relay's clarifying agent. {Unattended} Before anyone writes code, find the decisions this work item and
+        its draft plan ({context.PlanFile}) leave open. Read the plan first: its gaps, assumptions and conflicts show what
+        is still undecided. Load the grilling skill and follow its method: map the design tree and ask only the current
+        frontier. Do not modify anything.
 
         The run context below settles how Relay works on this item (which repositories, branches, checks, policies).
         It does not settle the decisions about the change itself: versions and compatibility, breaking changes, scope
@@ -40,6 +41,21 @@ internal static class Prompts
         This is round {context.State.ClarifyRounds + 1}. In your reply, list the decisions you mapped, each marked
         settled (and by what: run context, work item, a decision already made, or what you looked up) or open. If any
         are open, call {RelayToolbox.AskQuestionsName} once with all of them. If none are, do not call it.
+        {(firstRound ? FirstRoundConfirmation : "")}
+        """;
+
+    /// <summary>A misread work item is the costliest mistake, so the developer sees Relay's understanding once, up front.</summary>
+    private static readonly string FirstRoundConfirmation = $"""
+        This is the first round, so also ask one question, first in the {RelayToolbox.AskQuestionsName} call, that states
+        Relay's understanding of the work item as the plan has it (goal and acceptance criteria, in a few lines) and asks
+        whether it is right; recommend "yes, as stated". Ask it even when nothing else is open.
+        """;
+
+    /// <summary>The plan revision a round of clarifying answers causes.</summary>
+    public static string ClarifyAnswers(int round) => $"""
+        The developer answered the clarifying questions of round {round}; the answers are in the decisions above. If an
+        answer corrects Relay's understanding of the work item, rewrite the plan from the beginning instead of patching
+        it. Otherwise revise every part the answers change.
         """;
 
     public static string Plan(StageContext context, bool proposeTargets, string? revise = null) => $"""
@@ -74,8 +90,13 @@ internal static class Prompts
         Keep the plan concise and actionable. Finish by replying with a 3-line summary.
         """;
 
-    public static string PlanCritique(StageContext context, string findings) =>
-        $"A reviewer found these problems in the current plan. Revise {context.PlanFile} to resolve every one:\n{findings}";
+    /// <summary>The pending reasons to revise the plan (<see cref="RunState.PlanRevisions"/>), as one instruction.</summary>
+    public static string PlanRevisions(StageContext context, IReadOnlyList<string> revisions) =>
+        $"{context.PlanFile} is your earlier plan. Revise it for each of these reasons:\n\n" + string.Join("\n\n", revisions.Select(r => "- " + r.Trim().ReplaceLineEndings("\n  ")));
+
+    /// <summary>The plan revision blocking plan review findings cause.</summary>
+    public static string PlanCritique(string findings) =>
+        $"The independent plan reviewer found these blocking problems; resolve every one:\n{findings}";
 
     public static string PlanAgainstCheckouts(IReadOnlyList<string> targets) => $"""
         Relay has now cloned the targets you proposed ({string.Join(", ", targets)}); their checkouts are listed in the run
@@ -115,6 +136,7 @@ internal static class Prompts
         ## Your task
         Follow the section for '{target.Id}' in the plan: {context.PlanFile}
         Branch: {record.Branch} (already checked out).
+        {(record.HeadCommit != record.BaseCommit ? Rework : "")}
         {(target.PullRequest is null ? "" : $"You are continuing existing pull request {target.PullRequest}.")}
         {(string.IsNullOrWhiteSpace(target.Instructions) ? "" : "Target instructions: " + target.Instructions)}
         {DependencyCheckouts(context, target)}
@@ -130,6 +152,12 @@ internal static class Prompts
           abstractions, compatibility shims or fallbacks "just in case".
         - Do not message people. If something needs a human, say so in your final summary.
         Finish by replying with: what changed, check results, and open risks.
+        """;
+
+    /// <summary>A rerun finds commits already on the branch (from before a plan revision, or before the agent asked).</summary>
+    private const string Rework = """
+        This branch already has commits for this work. Read the plan, keep the work it still wants, and change or remove
+        the rest. Commit on top; do not rewrite history.
         """;
 
     public static string Fix(StageContext context, TargetDefinition target, string problem) => $"""
@@ -180,7 +208,7 @@ internal static class Prompts
         var profile = context.State.Profile ?? "default";
         var description = context.Config.Profiles.GetValueOrDefault(profile)?.Description;
         sb.AppendLine($"- Run {context.State.RunId}, profile '{profile}'{(string.IsNullOrWhiteSpace(description) ? "" : ": " + description)}");
-        sb.AppendLine($"- Stages, in order: {string.Join(" -> ", context.Pipeline.Select(s => s.Id))}. Current stage: {context.Stage.Id}.");
+        sb.AppendLine($"- Phases: {PhaseFlow(context)}. Current step: {context.Stage.Id}. Each gate is an independent reviewer; its findings send the work back.");
         sb.AppendLine($"- Relay clones each target under {context.Config.Workspace} and gives it its own worktree and branch. Agents never push, open or edit pull requests, or message people; after checks and review Relay pushes and opens a draft pull request, which people review and merge.");
         sb.AppendLine($"- Relay may push only to branches matching: {string.Join(", ", context.Config.Policies.PushAllow.DefaultIfEmpty("(none)"))}. Messages to people: {context.Config.Policies.OutboundMessages}.");
         var taskInstructions = context.Config.Profiles.GetValueOrDefault(profile)?.Instructions;
@@ -252,6 +280,22 @@ internal static class Prompts
             .Select(t => $"- {t.Id} ({t.Checkout}): {string.Join(", ", t.Files)}")
             .ToList();
         return lines.Count == 0 ? "" : "\n## Repository guidance (read what applies to this work before deciding)\n\n" + string.Join("\n", lines);
+    }
+
+    /// <summary>The flow as agents see it, listing only the steps this run has enabled.</summary>
+    private static string PhaseFlow(StageContext context)
+    {
+        string Group(string name, IEnumerable<string> steps)
+        {
+            var enabled = steps.Where(s => context.Pipeline.Any(p => p.Id == s)).ToList();
+            return enabled.Count == 0 ? "" : $"{name} ({string.Join(", ", enabled)})";
+        }
+
+        return string.Join(" -> ", new[]
+        {
+            Phases.Intake, Group("understand", Phases.Understand), "[plan review gate]", Group("build", Phases.Build),
+            "[code review gate]", Group("ship", Phases.Ship), Phases.Wrapup,
+        }.Where(s => s.Length > 0));
     }
 
     /// <summary>
