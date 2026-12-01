@@ -6,11 +6,20 @@ Backlog: [docs/BACKLOG.md](docs/BACKLOG.md).
 ## Relay is an engine, not a task
 
 - Relay must work for any task. Task knowledge (repositories, branches, checks, standards, instructions) belongs in
-  the user's `relay.yaml` profiles, never in engine code, prompts or defaults.
+  the user's task file and what it links to, never in engine code, prompts, defaults or `relay.yaml`.
 - When a run goes wrong, fix the generic behavior that let it go wrong. Never fix the task's output by hand, and never
   add a rule that only one task needs.
 - Keep everything in this repository public-safe: no names, ids, URLs or details of anyone's internal work items,
   repositories, products or teams. Examples use placeholders such as `contoso` and `octo-org`.
+
+## Keep Relay small
+
+- Every config key, CLI option, `run.json` field, stage and agent tool is surface someone must learn and Relay must
+  keep working (docs/DESIGN.md, principle 11). A change that adds one names the workflow that needs it, and removes
+  whatever it supersedes in the same change.
+- Reuse what exists before writing code: the Copilot SDK, MCP servers, the az and gh CLIs, git. Relay keeps no client
+  code for a service an existing tool already reaches.
+- Every backlog item says what it removes or replaces, not only what it adds.
 
 ## Code quality
 
@@ -29,7 +38,6 @@ Backlog: [docs/BACKLOG.md](docs/BACKLOG.md).
 - Tests run the real pipeline end to end (`tests/Relay.Core.Tests/EndToEndTests.cs`: real git, a local remote, a
   scripted agent and human). Add a focused case there for behavior you add or fix.
 - Do not add unit tests that restate the implementation or test accessors, constants or framework behavior.
-- Live connector tests are opt-in through environment variables and never change remote state without approval.
 
 ## Build and test
 

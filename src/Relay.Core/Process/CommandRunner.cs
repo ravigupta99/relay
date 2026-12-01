@@ -27,23 +27,13 @@ public sealed class CommandRunner
         CancellationToken cancellationToken = default)
     {
         var info = new ProcessStartInfo(fileName) { WorkingDirectory = workingDirectory };
-        var azurePython = OperatingSystem.IsWindows() && fileName is "az" or "az.cmd" ? AzurePython() : null;
-        if (azurePython is not null)
-        {
-            // az.cmd only forwards to the CLI's bundled Python. Calling it directly keeps multi-line
-            // arguments (PR text) intact, which cmd.exe would cut at the first newline.
-            info = new ProcessStartInfo(azurePython) { WorkingDirectory = workingDirectory };
-            info.ArgumentList.Add("-IBm");
-            info.ArgumentList.Add("azure.cli");
-            info.Environment["AZ_INSTALLER"] = "MSI";
-        }
-        else if (OperatingSystem.IsWindows() && (fileName == "az" || fileName.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase)))
+        if (OperatingSystem.IsWindows() && fileName.EndsWith(".cmd", StringComparison.OrdinalIgnoreCase))
         {
             // Batch scripts (az.cmd, npm.cmd) cannot be started directly; run them through cmd.exe.
             info = new ProcessStartInfo("cmd.exe") { WorkingDirectory = workingDirectory };
             info.ArgumentList.Add("/d");
             info.ArgumentList.Add("/c");
-            info.ArgumentList.Add(fileName == "az" ? "az.cmd" : fileName);
+            info.ArgumentList.Add(fileName);
         }
 
         foreach (var arg in arguments)
@@ -140,19 +130,5 @@ public sealed class CommandRunner
         }
 
         return new CommandResult(timedOut ? -1 : process.ExitCode, text, watch.Elapsed, timedOut, standardOutput);
-    }
-
-    /// <summary>The Azure CLI's bundled python.exe (next to wbin\az.cmd), or null when az is not an MSI install.</summary>
-    private static string? AzurePython()
-    {
-        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            if (File.Exists(Path.Combine(dir, "az.cmd")) && Path.GetFullPath(Path.Combine(dir, "..", "python.exe")) is var python && File.Exists(python))
-            {
-                return python;
-            }
-        }
-
-        return null;
     }
 }

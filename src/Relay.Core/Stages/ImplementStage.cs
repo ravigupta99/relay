@@ -40,20 +40,8 @@ public sealed class ImplementStage : IStage
                 .ToList();
             if (unfinished.Count > 0)
             {
-                var held = unfinished.Where(d => d.Status == StepStatus.Held).Select(d => d.Id).ToList();
                 var failed = unfinished.Where(d => d.Status == StepStatus.Failed).Select(d => d.Id).ToList();
-                if (held.Count > 0)
-                {
-                    // Not failed and not waiting for answers: it waits for the same outside event as its dependency.
-                    lock (context.State)
-                    {
-                        record.Status = StepStatus.Held;
-                        record.Note = $"holding: depends on {string.Join(", ", held)}";
-                    }
-
-                    context.Save();
-                }
-                else if (failed.Count > 0)
+                if (failed.Count > 0)
                 {
                     outcomes.Fail(record, $"blocked: {string.Join(", ", failed)} failed");
                 }
@@ -117,7 +105,7 @@ public sealed class ImplementStage : IStage
 
         // Commit whatever the agent left uncommitted, so verify, review and publish all see the same commit (also when
         // the agent stopped to ask: its work so far is kept for the rerun).
-        await git.CommitPendingAsync(record.Checkout!, target.Id, $"Relay: {target.Id} changes for work item {context.State.WorkItem}").ConfigureAwait(false);
+        await git.CommitPendingAsync(record.Checkout!, target.Id, $"Relay: {target.Id} changes for {context.State.Title}").ConfigureAwait(false);
         var head = await git.HeadAsync(record.Checkout!, target.Id).ConfigureAwait(false);
         lock (context.State)
         {

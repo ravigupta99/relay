@@ -24,9 +24,9 @@ public static class ReportWriter
         var agentMinutes = state.Usage.AgentMilliseconds / 60000.0;
         var activeMinutes = state.Invocations.Sum(i => ((i.EndedAt ?? DateTimeOffset.UtcNow) - i.StartedAt).TotalMinutes);
 
-        sb.AppendLine(Inv($"# {state.Title ?? state.WorkItem}"));
+        sb.AppendLine(Inv($"# {state.Title}"));
         sb.AppendLine();
-        sb.AppendLine(Inv($"**Run** `{state.RunId}` · **Work item** {state.WorkItem} · **Profile** {state.Profile ?? "default"} · **Status** {Icon(state.Status)} {state.Status}"));
+        sb.AppendLine(Inv($"**Run** `{state.RunId}` · **Task file** {state.TaskFile} · **Status** {Icon(state.Status)} {state.Status}"));
         if (!string.IsNullOrWhiteSpace(state.Message))
         {
             sb.AppendLine().AppendLine(Inv($"> {state.Message}"));
@@ -123,7 +123,7 @@ public static class ReportWriter
 
         if (!string.IsNullOrWhiteSpace(state.Brief))
         {
-            sb.AppendLine().AppendLine("<details><summary>Work item as given to the agents</summary>").AppendLine().AppendLine(state.Brief.Trim()).AppendLine().AppendLine("</details>");
+            sb.AppendLine().AppendLine("<details><summary>Brief as given to the agents</summary>").AppendLine().AppendLine(state.Brief.Trim()).AppendLine().AppendLine("</details>");
         }
 
         return sb.ToString();
@@ -133,7 +133,7 @@ public static class ReportWriter
     private static List<string> NextSteps(RunState state)
     {
         var steps = new List<string>();
-        var rerun = Inv($"`relay run {state.WorkItem}`");
+        var rerun = Inv($"`relay run \"{state.TaskFile}\"`");
         if (state.OpenQuestions.Count > 0)
         {
             steps.Add(Inv($"Answer {state.OpenQuestions.Count} question(s) (below): run {rerun} again and it asks them."));
@@ -191,7 +191,6 @@ public static class ReportWriter
         sb.AppendLine("  classDef succeeded fill:#d4f7d4,stroke:#2e7d32");
         sb.AppendLine("  classDef failed fill:#fdd,stroke:#c62828");
         sb.AppendLine("  classDef running fill:#fff4c2,stroke:#f9a825");
-        sb.AppendLine("  classDef held fill:#e3e3ff,stroke:#3949ab");
         sb.AppendLine("  classDef pending fill:#eee,stroke:#999");
         sb.AppendLine("  classDef skipped fill:#eee,stroke:#999,stroke-dasharray: 3 3");
         return sb.ToString();
@@ -202,7 +201,6 @@ public static class ReportWriter
         StepStatus.Succeeded => "✅",
         StepStatus.Failed => "❌",
         StepStatus.Running => "⏳",
-        StepStatus.Held => "⏸️",
         StepStatus.Skipped => "⏭️",
         _ => "•",
     };

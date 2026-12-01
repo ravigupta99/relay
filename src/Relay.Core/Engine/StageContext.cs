@@ -1,6 +1,5 @@
 using Relay.Core.Agents;
 using Relay.Core.Config;
-using Relay.Core.Connectors;
 using Relay.Core.Process;
 using Relay.Core.Runs;
 
@@ -52,7 +51,7 @@ public sealed class StageContext
     public required IAgentRunner Agent { get; init; }
     public required CommandRunner Commands { get; init; }
 
-    /// <summary>Targets from the profile, or from the plan when the profile names none (the plan stage sets them).</summary>
+    /// <summary>The repositories the planner chose; empty until the plan step proposes them.</summary>
     public required IReadOnlyList<TargetDefinition> Targets { get; set; }
 
     /// <summary>The enabled stages of this run, in the order they run.</summary>
@@ -61,6 +60,9 @@ public sealed class StageContext
     public required Action<string> Log { get; init; }
 
     public string PlanFile => Path.Combine(RunDirectory, "plan.md");
+
+    /// <summary>The task file plus what intake fetched for it; its text is <see cref="RunState.Brief"/>.</summary>
+    public string BriefFile => Path.Combine(RunDirectory, "brief.md");
     public string LogsDirectory => Path.Combine(RunDirectory, "logs");
     public TimeSpan AgentTimeout => TimeSpan.FromMinutes(Config.Limits.AgentTimeoutMinutes);
 
@@ -76,21 +78,11 @@ public sealed class StageContext
         }
     }
 
-    /// <summary>The connector (ADO or GitHub) for a target's repository, or null for plain git hosts.</summary>
-    public IConnector? ConnectorFor(TargetDefinition target)
-    {
-        ArgumentNullException.ThrowIfNull(target);
-        return Connector.For(RepoRef.Parse(target.Repo), Commands, TempDirectory, LogsDirectory);
-    }
-
-    /// <summary>The connector that reads this run's work item.</summary>
-    public IConnector WorkItemConnector() => Connector.ForWorkItem(State.WorkItem, Config, Commands, TempDirectory, LogsDirectory);
-
-    /// <summary>Targets worked in this run (not stretch), dependencies first.</summary>
-    public IReadOnlyList<TargetDefinition> ActiveTargets() => TopologicalOrder(Targets.Where(t => !t.Stretch).ToList());
+    /// <summary>The targets, dependencies first.</summary>
+    public IReadOnlyList<TargetDefinition> ActiveTargets() => TopologicalOrder(Targets);
 
     /// <summary>
-    /// Provisioned, non-held targets that have not yet passed <paramref name="step"/>. Failed targets are included
+    /// Provisioned, not skipped targets that have not yet passed <paramref name="step"/>. Failed targets are included
     /// and set back to running, so a resumed run retries them.
     /// </summary>
     public IReadOnlyList<(TargetDefinition Target, TargetRecord Record)> PendingTargets(string step)
@@ -100,7 +92,7 @@ public sealed class StageContext
         {
             var record = State.GetOrAddTarget(target.Id);
             if (record.Steps.GetValueOrDefault("provision") != StepStatus.Succeeded
-                || record.Status is StepStatus.Held or StepStatus.Skipped
+                || record.Status == StepStatus.Skipped
                 || record.Steps.GetValueOrDefault(step) == StepStatus.Succeeded)
             {
                 continue;
@@ -175,7 +167,10 @@ public sealed class StageContext
             lock (State)
             {
                 State.PlanRevisions.Add($"An agent ({source}) reports that the plan is wrong:\n{problem}");
-                askHuman = State.PlanProblems >= Phases.MaxPlanProblems;
+
+                // Intake reports once per 'relay run' at most, so its reports cannot loop and do not count.
+                var counted = Stage.Id != Phases.Intake;
+                askHuman = counted && State.PlanProblems >= Phases.MaxPlanProblems;
                 if (askHuman)
                 {
                     State.OpenQuestions.Add(new Question
@@ -187,7 +182,7 @@ public sealed class StageContext
                         Recommendation = "Revise the plan as the agent describes.",
                     });
                 }
-                else
+                else if (counted)
                 {
                     State.PlanProblems++;
                 }
@@ -206,7 +201,7 @@ public sealed class StageContext
         ArgumentNullException.ThrowIfNull(target);
         lock (State)
         {
-            return target.DependsOn.Where(d => !d.Contains('@', StringComparison.Ordinal))
+            return target.DependsOn
                 .Select(d => State.Targets.FirstOrDefault(t => string.Equals(t.Id, d, StringComparison.OrdinalIgnoreCase)))
                 .Where(r => r?.Checkout is not null)
                 .Select(r => (r!.Id, r))
@@ -214,7 +209,7 @@ public sealed class StageContext
         }
     }
 
-    /// <summary>Orders targets so dependencies come first. "name@condition" (an external wait) is not a target dependency.</summary>
+    /// <summary>Orders targets so dependencies come first.</summary>
     public static IReadOnlyList<TargetDefinition> TopologicalOrder(IReadOnlyList<TargetDefinition> targets)
     {
         ArgumentNullException.ThrowIfNull(targets);
@@ -235,7 +230,7 @@ public sealed class StageContext
                 throw new InvalidOperationException($"Dependency cycle at target '{target.Id}'.");
             }
 
-            foreach (var dependency in target.DependsOn.Where(d => !d.Contains('@', StringComparison.Ordinal)))
+            foreach (var dependency in target.DependsOn)
             {
                 if (byId.TryGetValue(dependency, out var other))
                 {

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Relay.Core.Config;
 using Relay.Core.Engine;
 
@@ -23,8 +24,20 @@ public sealed class PolicyTests
         Assert.IsTrue(policy.EvaluateShell("dotnet test").Allowed);
         Assert.IsTrue(policy.EvaluateShell("git commit -m fix").Allowed);
 
-        // Default denied_commands: agents read code hosts and trackers but never change them.
+        // Default policies: only the publish agent may change code hosts and trackers; other agents only read them.
         Assert.IsFalse(policy.EvaluateShell("gh pr comment 42 --repo octo-org/octo-repo --body hi").Allowed);
+        Assert.IsTrue(policy.EvaluateShell("gh pr comment 42 --repo octo-org/octo-repo --body hi", externalWrites: true).Allowed);
+        Assert.IsFalse(policy.EvaluateShell("gh pr review 42 --approve", externalWrites: true).Allowed, "approving stays human, even for the publish agent");
+        Assert.IsFalse(policy.EvaluateShell("gh pr merge 12 --squash", externalWrites: true).Allowed);
+        Assert.IsFalse(policy.EvaluateShell("az repos pr create --draft true --auto-complete true", externalWrites: true).Allowed);
+        Assert.IsFalse(policy.EvaluateShell("gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'", externalWrites: true).Allowed);
+        Assert.IsTrue(policy.EvaluateShell("az repos pr create --draft true --title x", externalWrites: true).Allowed, "opening a draft PR is the publish agent's job");
+        Assert.IsFalse(PolicyEngine.EvaluateMcpWrite("ado-repo_pull_request_write", Json("""{"action": "vote", "vote": "Approved"}""")).Allowed);
+        Assert.IsFalse(PolicyEngine.EvaluateMcpWrite("ado-repo_pull_request_write", Json("""{"action": "update", "autoComplete": true}""")).Allowed);
+        Assert.IsFalse(PolicyEngine.EvaluateMcpWrite("github-merge_pull_request", null).Allowed);
+        Assert.IsTrue(PolicyEngine.EvaluateMcpWrite("ado-repo_pull_request_write",
+            Json("""{"action": "create", "isDraft": true, "description": "Resolves the \"draft\": false merge conflict"}""")).Allowed,
+            "opening a draft PR is the publish agent's job, whatever its text says");
         Assert.IsFalse(policy.EvaluateShell("gh pr edit 42 --title x").Allowed);
         Assert.IsFalse(policy.EvaluateShell("gh api repos/octo-org/octo-repo/issues/42/comments -f body=hi").Allowed);
         Assert.IsFalse(policy.EvaluateShell("gh api -X PATCH repos/o/r/pulls/1").Allowed);
@@ -39,4 +52,6 @@ public sealed class PolicyTests
         Assert.IsTrue(policy.EvaluatePush("release/2.0").Allowed);
         Assert.IsFalse(policy.EvaluatePush("main").Allowed);
     }
+
+    private static JsonElement Json(string text) => JsonDocument.Parse(text).RootElement.Clone();
 }

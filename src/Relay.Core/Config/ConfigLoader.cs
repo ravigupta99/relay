@@ -79,12 +79,6 @@ public static class ConfigLoader
         }
 
         // YamlDotNet replaces the dictionaries and drops their case-insensitive comparers, so rebuild them.
-        config.Profiles = new(config.Profiles, StringComparer.OrdinalIgnoreCase);
-        foreach (var (name, profile) in config.Profiles)
-        {
-            profile.Name = name;
-        }
-
         config.Stages = config.Stages.ToDictionary(p => p.Key, p => p.Value ?? new StageDefinition(), StringComparer.OrdinalIgnoreCase);
         foreach (var (id, stage) in config.Stages)
         {

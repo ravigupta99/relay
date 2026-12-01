@@ -11,13 +11,17 @@ public sealed class RunState
 {
     public string RunId { get; set; } = "";
 
-    /// <summary>The work item as given on the command line: ADO id, GitHub issue URL or file path.</summary>
-    public string WorkItem { get; set; } = "";
-    public string? Title { get; set; }
+    /// <summary>Full path of the task file: the developer's markdown description of the work. One file is one run.</summary>
+    public string TaskFile { get; set; } = "";
 
-    /// <summary>The work item as markdown, captured once by intake and given to every agent.</summary>
+    /// <summary>The task file's first heading, or its file name.</summary>
+    public string Title { get; set; } = "";
+
+    /// <summary>
+    /// brief.md as intake wrote it: the task file plus what intake fetched from the work items, pages and pipelines it
+    /// references. Every agent gets it.
+    /// </summary>
     public string? Brief { get; set; }
-    public string? Profile { get; set; }
     public RunStatus Status { get; set; } = RunStatus.Running;
     public string? Message { get; set; }
     public DateTimeOffset StartedAt { get; set; }
@@ -27,7 +31,7 @@ public sealed class RunState
     public List<Invocation> Invocations { get; set; } = [];
     public List<StageRecord> Stages { get; set; } = [];
 
-    /// <summary>Targets proposed by the plan agent when the profile names none.</summary>
+    /// <summary>The repositories the planner chose (relay_propose_targets).</summary>
     public List<TargetDefinition> PlannedTargets { get; set; } = [];
     public List<TargetRecord> Targets { get; set; } = [];
     public List<HumanTouch> HumanTouches { get; set; } = [];
@@ -39,7 +43,7 @@ public sealed class RunState
     /// <summary>Questions waiting for a human. The run stops as AwaitingAnswers until they are answered.</summary>
     public List<Question> OpenQuestions { get; set; } = [];
 
-    /// <summary>Answered questions. Every later agent sees them as part of the work item.</summary>
+    /// <summary>Answered questions. Every later agent sees them with the brief.</summary>
     public List<Decision> Decisions { get; set; } = [];
 
     /// <summary>Clarify rounds asked so far.</summary>
@@ -108,7 +112,6 @@ public enum StepStatus
     Succeeded,
     Failed,
     Skipped,
-    Held,
 }
 
 public sealed class Invocation
@@ -155,7 +158,7 @@ public sealed class TargetRecord
     public string? ReviewedCommit { get; set; }
     public string? PullRequest { get; set; }
 
-    /// <summary>Latest PR summary from the connector: state, approvals, open threads, checks.</summary>
+    /// <summary>The PR's state as the CI agent last reported it: CI result, approvals, open threads.</summary>
     public string? PullRequestState { get; set; }
     public string? Note { get; set; }
 

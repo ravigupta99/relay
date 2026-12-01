@@ -8,17 +8,15 @@ namespace Relay.Core.Engine;
 
 public sealed class RunOptions
 {
-    public required string WorkItem { get; init; }
-
-    /// <summary>Use this profile instead of matching one from the work item.</summary>
-    public string? ProfileName { get; init; }
+    /// <summary>The markdown file that describes the work. Running the same file again resumes its run.</summary>
+    public required string TaskFile { get; init; }
 
     /// <summary>Stop after this stage (inclusive); the next run continues from there.</summary>
     public string? UntilStage { get; init; }
 }
 
 /// <summary>
-/// Runs a work item through Relay's phases, each looping until its independent gate passes (<see cref="Phases"/>).
+/// Runs a task through Relay's phases, each looping until its independent gate passes (<see cref="Phases"/>).
 /// After every step it saves run.json, so a crashed or stopped run resumes where it left off: steps that succeeded are
 /// skipped, failed ones are retried. No step waits for an approval: Relay opens the PR, and merging it stays with people
 /// and the repository's branch policies.
@@ -51,34 +49,38 @@ public sealed class RelayEngine
                 $"--until '{options.UntilStage}' is not an enabled stage. Enabled: {string.Join(", ", EnabledStageIds())}.");
         }
 
+        var taskFile = Path.GetFullPath(options.TaskFile);
+        if (!File.Exists(taskFile))
+        {
+            throw new InvalidOperationException($"Task file not found: {taskFile}");
+        }
+
         var store = new RunStore(_config.Artifacts);
-        var runId = RunStore.RunIdFor(options.WorkItem);
+        var runId = RunStore.RunIdFor(taskFile);
         var state = store.TryLoad(runId);
         if (state is null)
         {
-            state = new RunState { RunId = runId, WorkItem = options.WorkItem, StartedAt = DateTimeOffset.UtcNow };
+            // Intake replaces the title with the task file's first heading.
+            state = new RunState { RunId = runId, TaskFile = taskFile, Title = Path.GetFileNameWithoutExtension(taskFile), StartedAt = DateTimeOffset.UtcNow };
             state.HumanTouches.Add(new HumanTouch
             {
-                At = state.StartedAt, Kind = "requirement", Detail = $"Work item {options.WorkItem} handed to Relay", Minutes = 1,
+                At = state.StartedAt, Kind = "requirement", Detail = $"Task file {taskFile} handed to Relay", Minutes = 1,
             });
             _log($"Starting run {runId}");
         }
         else
         {
             _log($"Resuming run {runId} ({state.Stages.Count(s => s.Status == StepStatus.Succeeded)} stage(s) already done)");
-        }
 
-        var profile = options.ProfileName ?? state.Profile;
-        if (profile is not null && !_config.Profiles.ContainsKey(profile))
-        {
-            throw new InvalidOperationException($"Unknown profile '{profile}'. Known: {string.Join(", ", _config.Profiles.Keys)}.");
+            // Every invocation reads the task file and its references afresh; intake sends the run back to planning when
+            // what changed affects the plan.
+            Reset(state, [Phases.Intake]);
         }
 
         var invocation = new Invocation { StartedAt = DateTimeOffset.UtcNow };
         state.Invocations.Add(invocation);
         state.Status = RunStatus.Running;
         state.Message = null;
-        state.Profile = profile;
         var runDirectory = store.RunDirectory(runId);
         Directory.CreateDirectory(runDirectory);
         store.Save(state);
@@ -225,7 +227,7 @@ public sealed class RelayEngine
         while (true)
         {
             // A step any target still needs runs again; per-target status is in run.json, so this holds after a restart.
-            Reset(run.State, steps.Where(step => run.State.Targets.Any(t => t.Status is not (StepStatus.Skipped or StepStatus.Held)
+            Reset(run.State, steps.Where(step => run.State.Targets.Any(t => t.Status != StepStatus.Skipped
                 && t.Steps.TryGetValue(step, out var status) && status != StepStatus.Succeeded)));
 
             var outcome = Outcome.Done;
@@ -265,7 +267,7 @@ public sealed class RelayEngine
             context = new StageContext
             {
                 Config = _config, State = state, Store = run.Store, RunDirectory = run.RunDirectory, TempDirectory = run.TempDirectory,
-                Policy = run.Policy, Agent = _agent, Commands = run.Commands, Targets = ResolveTargets(state),
+                Policy = run.Policy, Agent = _agent, Commands = run.Commands, Targets = state.PlannedTargets,
                 Pipeline = run.Enabled, Stage = definition, Log = _log,
             };
 
@@ -299,7 +301,9 @@ public sealed class RelayEngine
 
             if (result.SentBack)
             {
-                return Outcome.SentBack;
+                // A step that sends work back runs again in the loop it returns to and stops there for --until; intake
+                // runs once per invocation, so it must stop now.
+                return id == Phases.Intake && StopsHere(run, id) ? Outcome.Stopped : Outcome.SentBack;
             }
 
             if (!result.Succeeded)
@@ -309,25 +313,34 @@ public sealed class RelayEngine
             }
         }
 
-        if (string.Equals(id, run.Options.UntilStage, StringComparison.OrdinalIgnoreCase))
+        return StopsHere(run, id) ? Outcome.Stopped : Outcome.Done;
+    }
+
+    /// <summary>Pauses the run when <paramref name="id"/> is the step --until names.</summary>
+    private bool StopsHere(RunScope run, string id)
+    {
+        if (!string.Equals(id, run.Options.UntilStage, StringComparison.OrdinalIgnoreCase))
         {
-            Stop(state, RunStatus.Paused, $"Stopped after '{id}' as requested; run again to continue.");
-            return Outcome.Stopped;
+            return false;
         }
 
-        return Outcome.Done;
+        Stop(run.State, RunStatus.Paused, $"Stopped after '{id}' as requested; run again to continue.");
+        return true;
     }
 
     /// <summary>
     /// A revised plan invalidates everything decided from the old one: planning, clarifying and both gates run again,
-    /// and every target is built again on top of the commits it has (earlier review findings no longer apply).
+    /// every target is built again on top of the commits it has (earlier review findings no longer apply), and a run
+    /// that had shipped (intake found a changed source) publishes, checks CI and wraps up again. Provision runs again
+    /// too, so a worktree wrapup removed is recreated from its branch.
     /// </summary>
     private static void ResetForRevisedPlan(RunState state)
     {
-        Reset(state, Phases.Understand.Skip(1).Append(Phases.PlanReviewGate).Concat(Phases.Build).Append(Phases.CodeReviewGate));
-        foreach (var target in state.Targets.Where(t => t.Status is not (StepStatus.Skipped or StepStatus.Held)))
+        string[] targetSteps = [.. Phases.Build, Phases.CodeReviewGate, .. Phases.Ship];
+        Reset(state, [.. Phases.Understand, Phases.PlanReviewGate, .. targetSteps, Phases.Wrapup]);
+        foreach (var target in state.Targets.Where(t => t.Status != StepStatus.Skipped))
         {
-            foreach (var step in Phases.Build.Append(Phases.CodeReviewGate).Where(target.Steps.ContainsKey))
+            foreach (var step in targetSteps.Where(target.Steps.ContainsKey))
             {
                 target.Steps[step] = StepStatus.Pending;
             }
@@ -434,12 +447,6 @@ public sealed class RelayEngine
         state.OpenQuestions.Clear();
         context.Save();
         return true;
-    }
-
-    private IReadOnlyList<TargetDefinition> ResolveTargets(RunState state)
-    {
-        var profile = _config.Profiles.GetValueOrDefault(state.Profile ?? "default");
-        return profile is { Targets.Count: > 0 } ? profile.Targets : state.PlannedTargets;
     }
 
     /// <summary>Per-run scratch folder under the local workspace.</summary>

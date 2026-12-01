@@ -1,4 +1,3 @@
-using Relay.Core.Connectors;
 using Relay.Core.Process;
 
 namespace Relay.Core.Stages;
@@ -24,15 +23,15 @@ public sealed class GitOps
     /// The shared clone for a repository (blobless history), fetched up to date. Relay never works in it directly:
     /// each run and target gets its own worktree from it (<see cref="AddWorktreeAsync"/>).
     /// </summary>
-    public async Task<string> EnsureCloneAsync(RepoRef repo, string workspaceRoot, string targetId)
+    public async Task<string> EnsureCloneAsync(string repoUrl, string workspaceRoot, string targetId)
     {
-        var path = Path.Combine(workspaceRoot, repo.Name);
+        var path = Path.Combine(workspaceRoot, RepositoryName(repoUrl));
         if (Directory.Exists(Path.Combine(path, ".git")))
         {
             var remote = await GitAsync(path, $"git-remote-{targetId}", null, "remote", "get-url", "origin").ConfigureAwait(false);
-            if (!remote.Succeeded || !SameRepo(remote.Output.Trim(), repo.Url))
+            if (!remote.Succeeded || !SameRepo(remote.Output.Trim(), repoUrl))
             {
-                throw new InvalidOperationException($"'{path}' exists but its origin is not {repo.Url}.");
+                throw new InvalidOperationException($"'{path}' exists but its origin is not {repoUrl}.");
             }
 
             var fetch = await GitAsync(path, $"git-fetch-{targetId}", Long, "fetch", "origin", "--prune").ConfigureAwait(false);
@@ -42,7 +41,7 @@ public sealed class GitOps
 
         Directory.CreateDirectory(workspaceRoot);
         // No working tree: Relay never works in the shared clone, only in per-run worktrees made from it.
-        var clone = await GitAsync(workspaceRoot, $"git-clone-{targetId}", Long, "clone", "--filter=blob:none", "--no-checkout", "--config", "core.longpaths=true", repo.Url, path).ConfigureAwait(false);
+        var clone = await GitAsync(workspaceRoot, $"git-clone-{targetId}", Long, "clone", "--filter=blob:none", "--no-checkout", "--config", "core.longpaths=true", repoUrl, path).ConfigureAwait(false);
         EnsureOk(clone, "git clone");
         return path;
     }
@@ -193,6 +192,13 @@ public sealed class GitOps
     /// <summary>True when two commits have the same content (no net change between them).</summary>
     public async Task<bool> SameContentAsync(string path, string from, string to, string targetId) =>
         (await GitAsync(path, $"git-samecontent-{targetId}", null, "diff", "--quiet", from, to).ConfigureAwait(false)).ExitCode == 0;
+
+    /// <summary>The last segment of a clone URL without ".git": the shared clone's folder name.</summary>
+    internal static string RepositoryName(string repoUrl)
+    {
+        var url = Normalize(repoUrl);
+        return Uri.UnescapeDataString(url[(url.LastIndexOf('/') + 1)..]);
+    }
 
     private static bool SameRepo(string a, string b) =>
         string.Equals(Normalize(a), Normalize(b), StringComparison.OrdinalIgnoreCase);

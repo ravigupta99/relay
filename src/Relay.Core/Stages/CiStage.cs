@@ -1,16 +1,14 @@
-using System.Text;
-using Relay.Core.Config;
-using Relay.Core.Connectors;
+using Relay.Core.Agents;
 using Relay.Core.Engine;
 using Relay.Core.Runs;
 
 namespace Relay.Core.Stages;
 
 /// <summary>
-/// Keeps PRs green on ADO and GitHub. Reads PR checks through the connector and waits for the CI ones (builds and
-/// tests); governance checks that wait on people (reviewers, compliance) are reported, not waited for. When CI
-/// fails, the connector fetches the failed steps and logs, a fix agent gets them, and the fix is re-checked,
-/// reviewed and pushed, up to max_ci_cycles.
+/// Keeps PRs green. An agent reads each published PR's CI checks (through its MCP server or read-only az and gh) and
+/// reports them passed, pending or failed; while they are pending Relay asks again every 'poll_seconds'. Checks that
+/// wait on people (reviewers, compliance) are reported, not waited for. A failure goes to a fix agent, and the fix
+/// passes the checks and the code review gate before Relay pushes it, up to max_ci_cycles.
 /// </summary>
 public sealed class CiStage : IStage
 {
@@ -20,7 +18,7 @@ public sealed class CiStage : IStage
     {
         ArgumentNullException.ThrowIfNull(context);
         var git = new GitOps(context.Commands, context.LogsDirectory);
-        var poll = TimeSpan.FromSeconds(context.Stage.Setting("poll_seconds", 60));
+        var poll = TimeSpan.FromSeconds(context.Stage.Setting("poll_seconds", 300));
         var wait = TimeSpan.FromMinutes(context.Stage.Setting("wait_minutes", 120));
         var noChecksGrace = TimeSpan.FromMinutes(context.Stage.Setting("no_checks_minutes", 10));
         var maxCycles = context.Config.Limits.MaxCiCycles;
@@ -29,16 +27,14 @@ public sealed class CiStage : IStage
         foreach (var target in context.ActiveTargets())
         {
             var record = context.State.GetOrAddTarget(target.Id);
-            var connector = context.ConnectorFor(target);
             if (record.Steps.GetValueOrDefault("publish") != StepStatus.Succeeded || record.PullRequest is null
-                || record.Steps.GetValueOrDefault(Id) == StepStatus.Succeeded || connector is null)
+                || record.Steps.GetValueOrDefault(Id) == StepStatus.Succeeded)
             {
                 continue;
             }
 
             await outcomes.RunAsync(record, async () =>
             {
-                var repo = RepoRef.Parse(target.Repo);
                 var green = false;
                 await VerifyStage.SyncAsync(context, git, target, record).ConfigureAwait(false);
                 for (var cycle = 0; cycle <= maxCycles; cycle++)
@@ -55,24 +51,11 @@ public sealed class CiStage : IStage
                         await Task.Delay(poll, cancellationToken).ConfigureAwait(false); // let the host register the new commit's checks
                     }
 
-                    var outcome = await WaitForCiAsync(context, connector, repo, record, poll, wait, noChecksGrace, cancellationToken).ConfigureAwait(false);
-                    if (outcome.Closed is not null)
+                    var report = await WaitForCiAsync(context, target, record, poll, wait, noChecksGrace, cancellationToken).ConfigureAwait(false);
+                    if (report?.Status != PullRequestStatus.CiFailed)
                     {
-                        notes.Add($"{target.Id}: PR {outcome.Closed}");
-                        green = outcome.Closed == "merged";
-                        break;
-                    }
-
-                    if (outcome.Failed.Count == 0)
-                    {
-                        notes.Add(outcome.NoChecks ? $"{target.Id}: no CI checks reported after {noChecksGrace.TotalMinutes:0} min"
-                            : outcome.Completed ? $"{target.Id}: CI green" : $"{target.Id}: CI still pending after {wait.TotalMinutes:0} min");
-                        if (outcome.WaitingOnPeople.Count > 0)
-                        {
-                            notes.Add($"{target.Id}: waiting on people: {string.Join(", ", outcome.WaitingOnPeople)}");
-                        }
-
-                        green = outcome.Completed;
+                        notes.Add(report is null ? $"{target.Id}: CI still pending after {wait.TotalMinutes:0} min" : $"{target.Id}: {report.Status}");
+                        green = report?.Status is PullRequestStatus.CiPassed or PullRequestStatus.Merged;
                         break;
                     }
 
@@ -81,14 +64,9 @@ public sealed class CiStage : IStage
                         return false;
                     }
 
-                    context.Log($"[ci] {target.Id}: {outcome.Failed.Count} failing check(s), fix cycle {cycle + 1}/{maxCycles}");
-                    var problem = new StringBuilder("These pull request checks failed:\n");
-                    foreach (var check in outcome.Failed)
-                    {
-                        problem.AppendLine(await connector.GetFailureDetailsAsync(repo, check, cancellationToken).ConfigureAwait(false));
-                    }
-
-                    if (!await VerifyStage.FixAsync(context, git, target, record, $"ci-fix-{cycle + 1}", problem.ToString(), cancellationToken).ConfigureAwait(false))
+                    context.Log($"[ci] {target.Id}: CI failed, fix cycle {cycle + 1}/{maxCycles}");
+                    if (!await VerifyStage.FixAsync(context, git, target, record, $"ci-fix-{cycle + 1}",
+                        "These pull request checks failed:\n" + report.Details, cancellationToken).ConfigureAwait(false))
                     {
                         return false;
                     }
@@ -109,56 +87,40 @@ public sealed class CiStage : IStage
         return notes.Count == 0 ? result : result with { Summary = $"{result.Summary} ({string.Join("; ", notes)})" };
     }
 
-    private sealed record CiOutcome(bool Completed, IReadOnlyList<PullRequestCheck> Failed, IReadOnlyList<string> WaitingOnPeople, string? Closed, bool NoChecks = false);
-
     /// <summary>
-    /// Polls the PR until no CI check is pending, the PR is closed, or the wait runs out. A failed host call counts as
-    /// pending, and so does "no CI checks yet": checks often appear minutes after a push, so a PR is only treated as
-    /// having no CI once <paramref name="noChecksGrace"/> has passed without any.
+    /// Has the CI agent read the PR until its CI is no longer pending, or the wait runs out (null). An agent that reports
+    /// nothing counts as pending, so a host that cannot be reached is asked again at the next poll.
     /// </summary>
-    private static async Task<CiOutcome> WaitForCiAsync(StageContext context, IConnector connector, RepoRef repo, TargetRecord record,
+    private static async Task<PullRequestReport?> WaitForCiAsync(StageContext context, TargetDefinition target, TargetRecord record,
         TimeSpan poll, TimeSpan wait, TimeSpan noChecksGrace, CancellationToken cancellationToken)
     {
-        var started = DateTimeOffset.UtcNow;
-        var deadline = started + wait;
+        var deadline = DateTimeOffset.UtcNow + wait;
+        var pushedAt = context.State.Writes.LastOrDefault(w => w.Key == $"push:{target.Id}:{record.HeadCommit}")?.At ?? DateTimeOffset.UtcNow;
         while (true)
         {
-            PullRequestStatus? pr = null;
-            try
+            var result = await context.Agent.RunAsync(new AgentRequest
             {
-                pr = await connector.GetPullRequestAsync(repo, record.PullRequest!, cancellationToken).ConfigureAwait(false);
-            }
-            catch (InvalidOperationException ex)
+                Label = $"ci:{target.Id}",
+                Prompt = Prompts.Ci(context, target, record, DateTimeOffset.UtcNow - pushedAt, noChecksGrace),
+                WorkingDirectory = context.RunDirectory,
+                Tools = AgentTools.ReportPullRequest,
+                Timeout = context.AgentTimeout,
+                TranscriptFile = Path.Combine(context.LogsDirectory, $"agent-ci-{target.Id}.log"),
+            }, cancellationToken).ConfigureAwait(false);
+            context.RecordAgent(result, target.Id);
+            if (result.PullRequest is { } report)
             {
-                context.Log($"[ci] {record.Id}: could not read the PR, will retry: {ex.Message}");
-            }
-
-            if (pr is not null)
-            {
-                record.PullRequestState = pr.Summary();
+                record.PullRequestState = $"{report.Status}: {Prompts.FirstLine(report.Details)}";
                 context.Save();
-                var state = pr.State.Split(' ')[0];
-                if (state is "completed" or "merged" or "abandoned" or "closed")
+                if (report.Status != PullRequestStatus.CiPending)
                 {
-                    return new CiOutcome(true, [], [], state is "completed" or "merged" ? "merged" : "closed without merging");
-                }
-
-                var ci = pr.Checks.Where(c => c.IsCi).ToList();
-                var waitingOnPeople = pr.Checks.Where(c => !c.IsCi && c.State != CheckState.Passed).Select(c => c.Name).ToList();
-                if (ci.Count == 0 && DateTimeOffset.UtcNow - started >= noChecksGrace)
-                {
-                    return new CiOutcome(true, [], waitingOnPeople, null, NoChecks: true);
-                }
-
-                if (ci.Count > 0 && ci.All(c => c.State != CheckState.Pending))
-                {
-                    return new CiOutcome(true, ci.Where(c => c.State == CheckState.Failed).ToList(), waitingOnPeople, null);
+                    return report;
                 }
             }
 
             if (DateTimeOffset.UtcNow >= deadline)
             {
-                return new CiOutcome(false, [], [], null);
+                return null;
             }
 
             await Task.Delay(poll, cancellationToken).ConfigureAwait(false);

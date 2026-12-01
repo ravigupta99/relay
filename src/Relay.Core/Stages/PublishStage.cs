@@ -1,15 +1,15 @@
 using System.Text;
-using Relay.Core.Config;
-using Relay.Core.Connectors;
+using Relay.Core.Agents;
 using Relay.Core.Engine;
 using Relay.Core.Runs;
 
 namespace Relay.Core.Stages;
 
 /// <summary>
-/// Pushes verified, reviewed work and opens a draft PR, or comments on the PR being continued. Uses git and the
-/// repository's connector (ADO or GitHub), no agent. Pushes are policy-checked and fast-forward only, and each write is recorded
-/// by target and commit, so a resumed run never repeats one.
+/// Pushes verified, reviewed work, then has an agent open the draft PR or comment on the one already open. Relay pushes
+/// itself with git (policy-checked, fast-forward only); the agent is the only one that may change a code host, through
+/// its MCP server or the az and gh CLIs. Each push and PR update is recorded by target and commit, so a resumed run
+/// never repeats one.
 /// </summary>
 public sealed class PublishStage : IStage
 {
@@ -23,7 +23,7 @@ public sealed class PublishStage : IStage
         foreach (var target in context.ActiveTargets())
         {
             var record = context.State.GetOrAddTarget(target.Id);
-            if (record.Status is StepStatus.Held or StepStatus.Skipped)
+            if (record.Status == StepStatus.Skipped)
             {
                 continue;
             }
@@ -73,25 +73,37 @@ public sealed class PublishStage : IStage
         }
 
         var prKey = $"pr:{target.Id}:{head}";
-        var connector = context.ConnectorFor(target);
-        if (context.AlreadyWritten(prKey) || connector is null)
+        if (context.AlreadyWritten(prKey))
         {
             return;
         }
 
-        var repo = RepoRef.Parse(target.Repo);
         var summary = await SummaryAsync(context, target, record, cancellationToken).ConfigureAwait(false);
-        if (record.PullRequest is null)
+        var transcript = Path.Combine(context.LogsDirectory, $"agent-publish-{target.Id}.log");
+        var result = await context.Agent.RunAsync(new AgentRequest
         {
-            var workItemId = int.TryParse(context.State.WorkItem, out _) && repo.Host == RepoHost.AzureDevOps ? context.State.WorkItem : null;
-            record.PullRequest = await connector.CreatePullRequestAsync(repo, new PullRequestRequest(branch, target.BaseBranch,
-                $"[Relay] {target.Id}: {context.State.Title ?? "work item " + context.State.WorkItem}", summary, workItemId), cancellationToken).ConfigureAwait(false);
-        }
-        else
+            Label = $"publish:{target.Id}",
+            Prompt = Prompts.Publish(context, target, record, summary),
+            WorkingDirectory = context.RunDirectory,
+            Tools = AgentTools.RecordAssumption | AgentTools.ReportPullRequest,
+            ExternalWrites = true,
+            Timeout = context.AgentTimeout,
+            TranscriptFile = transcript,
+        }, cancellationToken).ConfigureAwait(false);
+        context.RecordAgent(result, target.Id);
+        if (result.PullRequest?.Status is PullRequestStatus.Merged or PullRequestStatus.Closed)
         {
-            await connector.CommentAsync(repo, record.PullRequest, summary, cancellationToken).ConfigureAwait(false);
+            // The rework is pushed to its branch, but no pull request shows it; whether it becomes a new one is for people.
+            throw new InvalidOperationException($"{target.Id}: pull request {record.PullRequest} is {result.PullRequest.Status.ToString().ToLowerInvariant()}, "
+                + $"so the rework on {record.Branch} is in no open pull request. Open one from that branch, or start a new task file for it.");
         }
 
+        if (result.PullRequest?.Status != PullRequestStatus.Updated)
+        {
+            throw new InvalidOperationException($"{target.Id}: the publish agent did not report an opened or updated pull request ({result.Error ?? "see " + transcript}).");
+        }
+
+        record.PullRequest = result.PullRequest.Url;
         context.RecordWrite(prKey, $"{target.Id} PR {record.PullRequest} updated");
     }
 

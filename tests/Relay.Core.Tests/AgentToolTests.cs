@@ -15,7 +15,7 @@ public sealed class AgentToolTests
     public async Task Tools_BindJsonArguments_AndRejectInconsistentCalls()
     {
         var toolbox = new RelayToolbox();
-        var tools = toolbox.Create(AgentTools.AskQuestions | AgentTools.RecordAssumption | AgentTools.ReviewVerdict | AgentTools.ProposeTargets)
+        var tools = toolbox.Create(AgentTools.AskQuestions | AgentTools.RecordAssumption | AgentTools.ReviewVerdict | AgentTools.ProposeTargets | AgentTools.ReportPullRequest)
             .ToDictionary(t => t.Name);
 
         await tools[RelayToolbox.AskQuestionsName].InvokeAsync(Args("""
@@ -51,6 +51,15 @@ public sealed class AgentToolTests
         Assert.AreEqual("api", target.Id);
         CollectionAssert.AreEqual(new[] { "specs" }, target.DependsOn);
         Assert.AreEqual(30, target.Checks.Single().TimeoutMinutes);
+
+        await Assert.ThrowsAsync<ArgumentException>(async () => await tools[RelayToolbox.ReportPullRequestName].InvokeAsync(Args("""
+            {"url": "https://example.com/pr/1", "status": "CiFailed", "details": ""}
+            """)));
+        Assert.IsNull(toolbox.PullRequest, "a CI failure without its details is rejected: the fix agent would have nothing to act on");
+        await tools[RelayToolbox.ReportPullRequestName].InvokeAsync(Args("""
+            {"url": "https://example.com/pr/1", "status": "CiFailed", "details": "build: step 'test' failed"}
+            """));
+        Assert.AreEqual(PullRequestStatus.CiFailed, toolbox.PullRequest!.Status);
     }
 
     private static AIFunctionArguments Args(string json) =>

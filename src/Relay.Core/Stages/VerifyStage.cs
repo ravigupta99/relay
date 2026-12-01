@@ -88,7 +88,7 @@ public sealed class VerifyStage : IStage
     /// <summary>
     /// Lets an agent fix a problem in the target checkout, then commits and records the new HEAD. Returns false when
     /// the fix undid the whole change (no net change left against BaseCommit): Relay discards such a fix, because
-    /// reverting the work never fixes the work item. Throws <see cref="AwaitingAnswersException"/> when the agent asked
+    /// reverting the work never does the task. Throws <see cref="AwaitingAnswersException"/> when the agent asked
     /// questions (after committing its work so far).
     /// </summary>
     internal static async Task<bool> FixAsync(StageContext context, GitOps git, TargetDefinition target, TargetRecord record,

@@ -18,27 +18,22 @@ public sealed class RunStore
 
     public string RunDirectory(string runId) => Path.Combine(RunsRoot, runId);
 
-    /// <summary>Stable, readable run id per work item, so re-running the same item resumes it.</summary>
-    public static string RunIdFor(string workItem)
+    /// <summary>
+    /// Stable, readable run id per task file: its name plus a short hash of its full path, so running the same file
+    /// again resumes its run and two files with the same name never share one.
+    /// </summary>
+    public static string RunIdFor(string taskFile)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(workItem);
-        var basis = workItem.Trim();
-        var isPath = basis.IndexOfAny(['\\', '/']) >= 0;
-        var name = isPath ? Path.GetFileNameWithoutExtension(basis.TrimEnd('/', '\\')) : basis;
-        var safe = new string(name.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? char.ToLowerInvariant(c) : '-').ToArray()).Trim('-');
-        if (safe.Length > 40)
+        ArgumentException.ThrowIfNullOrWhiteSpace(taskFile);
+        var path = Path.GetFullPath(taskFile);
+        var name = new string(Path.GetFileNameWithoutExtension(path).Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? char.ToLowerInvariant(c) : '-').ToArray()).Trim('-');
+        if (name.Length > 40)
         {
-            safe = safe[..40].Trim('-');
+            name = name[..40].Trim('-');
         }
 
-        if (!isPath)
-        {
-            return $"wi-{safe}";
-        }
-
-        // Paths and URLs: readable name plus a short hash of the full input to keep ids unique.
-        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(basis.ToUpperInvariant())))[..6].ToLowerInvariant();
-        return $"wi-{safe}-{hash}";
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(path.ToUpperInvariant())))[..6].ToLowerInvariant();
+        return $"{name}-{hash}";
     }
 
     public RunState? TryLoad(string runId)

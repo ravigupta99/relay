@@ -5,7 +5,7 @@ using Relay.Core.Runs;
 namespace Relay.Core.Stages;
 
 /// <summary>
-/// The plan review gate: a separate, read-only critic that did not write the plan reviews plan.md against the work item,
+/// The plan review gate: a separate, read-only critic that did not write the plan reviews plan.md against the brief,
 /// the decisions and the standards. Blocking findings send the plan back to the Understand phase, up to 'review_cycles'
 /// times; findings still open after that go to a human, whose answers send it back once more.
 /// </summary>

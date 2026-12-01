@@ -17,9 +17,6 @@ public sealed class RelayConfig
     /// <summary>Relay's own Copilot config directory, so agents never touch the developer's normal profile.</summary>
     public string? CopilotHome { get; set; }
 
-    /// <summary>Azure DevOps organization URL used to read work items, for example https://dev.azure.com/contoso.</summary>
-    public string? AdoOrg { get; set; }
-
     /// <summary>
     /// Stage settings keyed by stage id. Stages always run in Relay's own order; a stage runs only when it is listed
     /// here and enabled.
@@ -28,9 +25,6 @@ public sealed class RelayConfig
     public Policies Policies { get; set; } = new();
     public Limits Limits { get; set; } = new();
     public AgentSettings Agent { get; set; } = new();
-
-    /// <summary>Task types keyed by name. "default" lets the planning agent choose repositories itself.</summary>
-    public Dictionary<string, Profile> Profiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class StageDefinition
@@ -57,6 +51,13 @@ public sealed class Policies
 
     /// <summary>Regex patterns for shell commands agents may never run.</summary>
     public List<string> DeniedCommands { get; set; } = [];
+
+    /// <summary>
+    /// Regex patterns for shell commands that change code hosts or trackers (open or comment on a PR, edit a work item).
+    /// Only the publish agent may run them, after the checks and review passed; for every other agent they are denied,
+    /// like MCP tools that do not declare themselves read-only.
+    /// </summary>
+    public List<string> ExternalWriteCommands { get; set; } = [];
 
     /// <summary>Changes that disable or delete tests fail verification like a failing check.</summary>
     public TestGuard TestGuard { get; set; } = new();
@@ -91,7 +92,7 @@ public sealed class AgentSettings
 
     /// <summary>
     /// Rules about this machine or organisation every agent must follow, whatever the task: for example which package
-    /// feeds to use and how to tell a blocked registry from a code failure. Task rules belong in the profile's targets.
+    /// feeds to use and how to tell a blocked registry from a code failure. Task rules belong in the task file.
     /// </summary>
     public string? Instructions { get; set; }
 
@@ -100,72 +101,30 @@ public sealed class AgentSettings
 
     /// <summary>URLs of single SKILL.md files that 'relay init' adds to Relay's profile and refreshes on every run of init.</summary>
     public List<string> Skills { get; set; } = [];
+
+    /// <summary>
+    /// MCP servers every agent session gets, keyed by name, for reading work items, pull requests, pipelines and
+    /// documentation (and, for the publish agent only, opening pull requests).
+    /// </summary>
+    public Dictionary<string, McpServer> McpServers { get; set; } = [];
+}
+
+/// <summary>An MCP server: a local process (<see cref="Command"/> and <see cref="Args"/>) or a remote endpoint (<see cref="Url"/>).</summary>
+public sealed class McpServer
+{
+    public string? Command { get; set; }
+    public List<string> Args { get; set; } = [];
+    public string? Url { get; set; }
+
+    /// <summary>
+    /// Every tool of this server only reads, so every agent may call it. Set it for servers whose tools do not declare
+    /// themselves read-only (for example Engineering Hub); otherwise only the publish agent may call those tools.
+    /// </summary>
+    public bool ReadOnly { get; set; }
 }
 
 public sealed class PluginSource
 {
     public string Marketplace { get; set; } = "";
     public string Name { get; set; } = "";
-}
-
-/// <summary>A task type: which work items it matches and which repositories (targets) it works on.</summary>
-public sealed class Profile
-{
-    [YamlIgnore]
-    public string Name { get; set; } = "";
-
-    public string Description { get; set; } = "";
-
-    /// <summary>What the task requires and the references that govern it; every agent of every target gets it.</summary>
-    public string? Instructions { get; set; }
-    public ProfileMatch Match { get; set; } = new();
-
-    /// <summary>Empty means the planning agent proposes the targets.</summary>
-    public List<TargetDefinition> Targets { get; set; } = [];
-}
-
-public sealed class ProfileMatch
-{
-    public List<string> WorkItemTypes { get; set; } = [];
-    public List<string> Tags { get; set; } = [];
-    public List<string> TitleKeywords { get; set; } = [];
-}
-
-public sealed class TargetDefinition
-{
-    public string Id { get; set; } = "";
-
-    /// <summary>Clone URL.</summary>
-    public string Repo { get; set; } = "";
-
-    /// <summary>Work branch; defaults to relay/{run}/{target}, created from <see cref="BaseBranch"/> when missing.</summary>
-    public string? Branch { get; set; }
-    public string? BaseBranch { get; set; }
-
-    /// <summary>Existing pull request (number or URL) to continue instead of opening a new one.</summary>
-    public string? PullRequest { get; set; }
-
-    /// <summary>Target ids this one waits for; "name@condition" marks an external condition (the target is held).</summary>
-    public List<string> DependsOn { get; set; } = [];
-
-    /// <summary>Commands that must exit 0 in the checkout before the work can be published.</summary>
-    public List<Check> Checks { get; set; } = [];
-
-    public string? Instructions { get; set; }
-
-    /// <summary>Build, YAML or classic release pipelines whose latest run Relay reports for this target (by name).</summary>
-    public List<string> Pipelines { get; set; } = [];
-
-    /// <summary>Stretch targets are planned and reported but not worked in this run.</summary>
-    public bool Stretch { get; set; }
-}
-
-public sealed class Check
-{
-    public string Name { get; set; } = "";
-    public string Command { get; set; } = "";
-
-    /// <summary>Relative to the checkout.</summary>
-    public string? WorkingDirectory { get; set; }
-    public int TimeoutMinutes { get; set; } = 30;
 }

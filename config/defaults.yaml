@@ -4,11 +4,11 @@
 # Only clarify, publish, ci and wrapup can be disabled, for example in relay.yaml:   stages: { clarify: { enabled: false } }
 # Every other step, including both gates (plan_review and review), always runs: later steps depend on it.
 stages:
-  intake: {}         # read the work item, pick a profile
+  intake: {}         # agent: reads the task file, fetches what it references into brief.md; again on every 'relay run'
   # Understand: loops until nothing material is open
   provision: {}      # git: clone and branch each target, so the planner and clarifier read the repositories and their guidance
-  plan: {}           # agent: researches standards and writes plan.md; proposes targets when the profile names none, then reads their clones
-  clarify:           # agent: grills you over the work item and the draft plan; confirms its understanding first; answers revise the plan
+  plan: {}           # agent: researches standards, writes plan.md and chooses the repositories (targets), then reads their clones
+  clarify:           # agent: grills you over the task and the draft plan; confirms its understanding first; answers revise the plan
     with: { max_rounds: "10" }
   plan_review:       # gate: an independent read-only critic; blocking findings send the plan back
     with: { review_cycles: "1" }
@@ -19,9 +19,10 @@ stages:
   review:            # gate: the rubber duck, a separate read-only reviewer; blocking findings send the target back to Build
     with: { review_cycles: "1" }
   # Ship
-  publish: {}        # push and open a draft PR (or comment on the one being continued); people review and merge
-  ci: {}             # watch PR checks; bounded fix loop; a fix passes verify and the review gate before it is pushed
-  wrapup: {}         # stakeholder update, drafted into the report
+  publish: {}        # Relay pushes; an agent opens the draft PR (or comments on it), linking the task's work items; people review and merge
+  ci:                # an agent reads the PR's checks every poll_seconds; failures go to a bounded fix loop that passes verify and review before Relay pushes
+    with: { poll_seconds: "300", wait_minutes: "120", no_checks_minutes: "10" }
+  wrapup: {}         # agent: stakeholder update (PRs and the pipelines the brief and plan name), drafted into the report
 policies:
   outbound_messages: DraftOnly   # DraftOnly: messages for people are drafted into the report; Off: none are written
   push_allow: ["relay/*"]
@@ -30,7 +31,10 @@ policies:
     - '\brm\s+-rf\s+/'
     - '\baz\s+(group|resource)\s+delete\b'
     - '\bgit\s+reset\s+--hard\s+origin\b'
-    # Agents read code hosts and trackers but never change them; only Relay's publish stage writes there.
+  # Shell commands that change code hosts or trackers. Only the publish agent may run them, after the checks and review
+  # pass; every other agent only reads (the same rule applies to MCP tools that are not read-only). Approving, voting,
+  # merging, auto-completing and taking a PR out of draft are denied to every agent by a rule built into Relay.
+  external_write_commands:
     - '\bgh\s+(pr|issue)\s+(create|comment|edit|review|close|reopen|ready|lock|unlock|delete|transfer|pin)\b'
     - '\bgh\s+api\b.*\s(-X|--method)\s*(POST|PATCH|PUT|DELETE)\b'
     - '\bgh\s+api\b.*\s(-f|-F|--field|--raw-field|--input)\s'
@@ -62,7 +66,3 @@ agent:
       name: superpowers@superpowers-marketplace
   skills:
     - https://raw.githubusercontent.com/mattpocock/skills/main/skills/productivity/grilling/SKILL.md   # used by clarify
-
-profiles:
-  default:
-    description: Any task. The planning agent chooses repositories, branches and checks.

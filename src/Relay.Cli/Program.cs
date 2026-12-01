@@ -8,13 +8,13 @@ using YamlDotNet.Serialization;
 
 namespace Relay.Cli;
 
-/// <summary>Relay has two commands: 'init' (one-time setup) and 'run' (start or resume a work item).</summary>
+/// <summary>Relay has two commands: 'init' (one-time setup) and 'run' (start or resume a task).</summary>
 public static class Program
 {
     /// <summary>The one option without a value.</summary>
     private const string AcceptRecommendations = "accept-recommendations";
 
-    private static readonly string[] KnownOptions = ["config", "workspace", "artifacts", "profile", "until", AcceptRecommendations];
+    private static readonly string[] KnownOptions = ["config", "workspace", "artifacts", "until", AcceptRecommendations];
 
     private const string Usage = """
         relay init [--workspace DIR] [--artifacts DIR] [--config FILE]
@@ -22,8 +22,10 @@ public static class Program
             prerequisites. Run it again at any time to update. Relay's state defaults to .local in this clone:
             relay.yaml, workspace (clones), runs (reports) and copilot-home.
 
-        relay run WORK_ITEM [--profile NAME] [--until STAGE] [--accept-recommendations] [--config FILE]
-            Run, or resume, a work item: an ADO work item id, a GitHub issue URL, or a markdown file.
+        relay run TASK_FILE [--until STAGE] [--accept-recommendations] [--config FILE]
+            Run, or resume, the task a markdown file describes: what to do, plus links to the work items, pages and
+            pipelines that define it (Relay fetches them). Running the same file again resumes its run and picks up
+            changes to the file and its sources.
             Relay opens a draft PR per repository once its checks and review pass; people review and merge it.
             --accept-recommendations accepts the clarifying agent's recommended answers when nobody is at the terminal.
         """;
@@ -59,7 +61,7 @@ public static class Program
         }
     }
 
-    private static async Task<int> RunAsync(string configPath, string workItem, Dictionary<string, string> options)
+    private static async Task<int> RunAsync(string configPath, string taskFile, Dictionary<string, string> options)
     {
         if (!File.Exists(configPath))
         {
@@ -75,8 +77,7 @@ public static class Program
 
         var state = await engine.RunAsync(new RunOptions
         {
-            WorkItem = workItem,
-            ProfileName = options.GetValueOrDefault("profile"),
+            TaskFile = taskFile,
             UntilStage = options.GetValueOrDefault("until"),
         }, cts.Token).ConfigureAwait(false);
 

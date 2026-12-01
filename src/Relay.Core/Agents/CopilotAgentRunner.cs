@@ -12,7 +12,7 @@ namespace Relay.Core.Agents;
 /// <summary>
 /// Runs agent tasks with the Microsoft Copilot SDK, the same runtime as Copilot CLI, in-process. This is the only
 /// file that uses the SDK. Each task gets its own session in the target checkout with Relay's own Copilot profile
-/// (plugins installed by 'relay init'), and every tool call passes through <see cref="Decide"/>, where Relay's
+/// (plugins installed by 'relay init') and the MCP servers in relay.yaml, and every tool call passes through <see cref="Decide"/>, where Relay's
 /// policy is enforced. The SDK also reports tokens and credits per call, which feed the run report.
 /// </summary>
 public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
@@ -79,6 +79,20 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
             options.Filesystem = new CreateSessionFilesystemOptions { AdditionalDirectories = readable };
         }
 
+        if (_settings.McpServers.Count > 0)
+        {
+            options.Mcp = new SessionMcpOptions
+            {
+                Servers = _settings.McpServers.ToDictionary(s => s.Key, McpServerConfig (s) => s.Value.Url is not null
+                    ? new McpHttpServerConfig { Url = s.Value.Url }
+                    : new McpStdioServerConfig
+                    {
+                        Command = s.Value.Command ?? throw new InvalidOperationException($"MCP server '{s.Key}' in relay.yaml needs a command or a url."),
+                        Args = [.. s.Value.Args],
+                    }),
+            };
+        }
+
         var watch = Stopwatch.StartNew();
         try
         {
@@ -127,6 +141,7 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
                 Verdict = toolbox.Verdict,
                 ProposedTargets = toolbox.Targets,
                 PlanProblem = toolbox.PlanProblem,
+                PullRequest = toolbox.PullRequest,
             };
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -168,12 +183,17 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
         {
             PermissionRequestShell shell when readOnly && (shell.HasWriteFileRedirection || shell.Commands.Any(c => !c.ReadOnly)) =>
                 PolicyDecision.Deny("read-only session: Relay allows only commands it can tell are read-only. Run one simple read command at a time (no cd, loops, redirection or chained commands), or use the view, grep and glob tools"),
-            PermissionRequestShell shell => _policy.EvaluateShell(shell.FullCommandText ?? ""),
+            PermissionRequestShell shell => _policy.EvaluateShell(shell.FullCommandText ?? "", request.ExternalWrites),
             PermissionRequestWrite when readOnly => PolicyDecision.Deny("read-only session: file edits are not allowed"),
             PermissionRequestWrite write when !IsInside(write.ResolvedPath ?? write.FileName, request) =>
                 PolicyDecision.Deny($"agents may only write inside their working folder ({request.WorkingDirectory}) and the run folder"),
-            // MCP tools that change state (for example commenting on or editing a pull request) are Relay's job, never an agent's.
-            PermissionRequestMcp mcp when !mcp.ReadOnly => PolicyDecision.Deny("this tool can change external state; agents only read, Relay writes"),
+            // The runtime approves tools that declare themselves read-only without asking; the rest come here. Changing a code
+            // host or tracker (opening or commenting on a pull request, editing a work item) is the publish agent's job
+            // alone, after the checks and review passed. relay.yaml marks servers whose tools only read without saying so.
+            PermissionRequestMcp mcp when !mcp.ReadOnly && !request.ExternalWrites
+                && _settings.McpServers.GetValueOrDefault(mcp.ServerName ?? "") is not { ReadOnly: true } =>
+                PolicyDecision.Deny("this tool can change external state; only Relay's publish step does that, after the checks and review pass"),
+            PermissionRequestMcp mcp when !mcp.ReadOnly => PolicyEngine.EvaluateMcpWrite(mcp.ToolName ?? "", mcp.Args),
             _ => PolicyDecision.Allow,
         };
         if (decision.Allowed)
@@ -181,7 +201,13 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
             return PermissionDecision.ApproveOnce();
         }
 
-        var note = $"{permission.Kind}: {(permission as PermissionRequestShell)?.FullCommandText} -> {decision.Reason}";
+        var subject = permission switch
+        {
+            PermissionRequestShell shell => shell.FullCommandText,
+            PermissionRequestMcp mcp => mcp.ToolName,
+            _ => null,
+        };
+        var note = $"{permission.Kind}: {subject} -> {decision.Reason}";
         lock (denied) { denied.Add(note); }
         transcript.Append("denied: " + note);
         return PermissionDecision.Reject(decision.Reason);

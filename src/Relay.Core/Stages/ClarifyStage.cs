@@ -5,9 +5,9 @@ namespace Relay.Core.Stages;
 
 /// <summary>
 /// Understand phase, after each plan draft (on by default; turn off with stages: { clarify: { enabled: false } }). A
-/// read-only agent, using the grilling skill that 'relay init' installs, reads the work item and the draft plan and asks
+/// read-only agent, using the grilling skill that 'relay init' installs, reads the brief and the draft plan and asks
 /// the decisions they leave open, a round at a time (the whole frontier per round, each with a recommendation). The first
-/// round also asks the developer to confirm Relay's understanding of the work item. Answers send the plan back for
+/// round also asks the developer to confirm Relay's understanding of the task. Answers send the plan back for
 /// revision, and the loop goes on until nothing material is open or 'max_rounds' is reached; after that the planner
 /// decides what is still open and records it as assumptions for the plan review gate.
 /// </summary>

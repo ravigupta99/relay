@@ -1,7 +1,6 @@
 using System.ComponentModel;
 using Microsoft.Copilot;
 using Microsoft.Extensions.AI;
-using Relay.Core.Config;
 using Relay.Core.Runs;
 
 namespace Relay.Core.Agents;
@@ -18,6 +17,7 @@ internal sealed class RelayToolbox
     public const string ReviewVerdictName = "relay_review_verdict";
     public const string ProposeTargetsName = "relay_propose_targets";
     public const string ReportPlanProblemName = "relay_report_plan_problem";
+    public const string ReportPullRequestName = "relay_report_pull_request";
 
     public static string Shell => OperatingSystem.IsWindows() ? "PowerShell 7 (pwsh -NoProfile -Command <command>)" : "bash -lc <command>";
 
@@ -27,12 +27,14 @@ internal sealed class RelayToolbox
     private readonly List<TargetDefinition> _targets = [];
     private ReviewVerdict? _verdict;
     private string? _planProblem;
+    private PullRequestReport? _pullRequest;
 
     public IReadOnlyList<Question> Questions { get { lock (_gate) { return [.. _questions]; } } }
     public IReadOnlyList<string> Assumptions { get { lock (_gate) { return [.. _assumptions]; } } }
     public IReadOnlyList<TargetDefinition> Targets { get { lock (_gate) { return [.. _targets]; } } }
     public ReviewVerdict? Verdict { get { lock (_gate) { return _verdict; } } }
     public string? PlanProblem { get { lock (_gate) { return _planProblem; } } }
+    public PullRequestReport? PullRequest { get { lock (_gate) { return _pullRequest; } } }
 
     /// <summary>Adds an assumption that did not come through a tool (the SDK's own ask-the-user tool, answered unattended).</summary>
     public void AddAssumption(string text)
@@ -49,7 +51,7 @@ internal sealed class RelayToolbox
                 Ask a human for decisions you must not make alone, then end your turn. Relay asks them all at once and runs
                 you again with the answers as binding decisions. Ask only for decisions that are irreversible,
                 security-relevant, change a contract (public API, schema, data or message format, config other teams
-                use), or that the work item and run context leave genuinely open. Never ask for a fact you can look up
+                use), or that the brief and run context leave genuinely open. Never ask for a fact you can look up
                 (code, git history, documentation, read-only CLI calls), and never ask what the run context already
                 settles. Put every open question in this one call, each with your recommendation.
                 """));
@@ -92,6 +94,16 @@ internal sealed class RelayToolbox
                 cannot work). Relay sends the run back to planning with your report, and the work is redone against the
                 revised plan. Do not use it for problems you can fix within the plan, or for decisions a human must make
                 (ask those). Give the evidence: files, lines, documentation, command output.
+                """));
+        }
+
+        if (tools.HasFlag(AgentTools.ReportPullRequest))
+        {
+            result.Add(Define(ReportPullRequest, ReportPullRequestName, terminal: true, """
+                Report the target's pull request and its state, then end your turn. Relay records the URL, and for a CI
+                result decides what happens next: waits and asks again while CI is pending, or gives a failure to a fix
+                agent. For a failure, the details must let that agent fix it without looking again: each failed check,
+                its failed steps, their error messages and the end of their logs.
                 """));
         }
 
@@ -184,11 +196,8 @@ internal sealed class RelayToolbox
                 Id = t.Id.Trim(),
                 Repo = t.Repo.Trim(),
                 BaseBranch = t.BaseBranch,
-                Branch = t.Branch,
-                PullRequest = t.PullRequest,
                 DependsOn = [.. t.DependsOn ?? []],
                 Instructions = t.Instructions,
-                Stretch = t.Stretch,
                 Checks = [.. (t.Checks ?? []).Where(c => !string.IsNullOrWhiteSpace(c.Command)).Select(c => new Check
                 {
                     Name = string.IsNullOrWhiteSpace(c.Name) ? "check" : c.Name, Command = c.Command, WorkingDirectory = c.WorkingDirectory,
@@ -213,6 +222,25 @@ internal sealed class RelayToolbox
         return "Reported. Relay will revise the plan. End your turn now.";
     }
 
+    private string ReportPullRequest(
+        [Description("The pull request's web URL.")] string url,
+        [Description("Its state.")] PullRequestStatus status,
+        [Description("For CiFailed: each failed check with its failed steps, error messages and log tail. Otherwise: approvals, open threads and checks waiting on people.")] string details)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out _))
+        {
+            throw new ArgumentException("Give the pull request's full web URL.");
+        }
+
+        if (status == PullRequestStatus.CiFailed && string.IsNullOrWhiteSpace(details))
+        {
+            throw new ArgumentException("Give the failed checks, their failed steps, errors and log tails.");
+        }
+
+        lock (_gate) { _pullRequest = new PullRequestReport(url.Trim(), status, details?.Trim() ?? ""); }
+        return "Reported. End your turn now.";
+    }
+
     internal sealed record AskedQuestion(
         [property: Description("The decision needed, as one question.")] string Question,
         [property: Description("What changes depending on the answer.")] string? Why,
@@ -229,12 +257,9 @@ internal sealed class RelayToolbox
         [property: Description("Short name, for example 'api' or 'net'.")] string Id,
         [property: Description("Clone URL.")] string Repo,
         [property: Description("Branch to start from; the repository's default branch when omitted.")] string? BaseBranch = null,
-        [property: Description("Work branch; omit to let Relay use relay/<run>/<id>. Set only to continue an existing branch.")] string? Branch = null,
-        [property: Description("Existing pull request to continue (number or URL).")] string? PullRequest = null,
-        [property: Description("Target ids that must be done first; 'name@condition' waits for an outside event.")] string[]? DependsOn = null,
+        [property: Description("Target ids that must be done first.")] string[]? DependsOn = null,
         [property: Description("Commands that must exit 0 in the checkout before the work can be published.")] ProposedCheck[]? Checks = null,
-        [property: Description("What the agent working this target must do.")] string? Instructions = null,
-        [property: Description("True to plan this target without working it in this run.")] bool Stretch = false);
+        [property: Description("What the agent working this target must do.")] string? Instructions = null);
 
     internal sealed record ProposedCheck(
         [property: Description("Short name.")] string Name,

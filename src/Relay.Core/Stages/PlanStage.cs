@@ -1,16 +1,15 @@
 using Relay.Core.Agents;
-using Relay.Core.Config;
 using Relay.Core.Engine;
 using Relay.Core.Runs;
 
 namespace Relay.Core.Stages;
 
 /// <summary>
-/// Understand phase. An agent researches the work item and the standards that govern it (each target's own agent
-/// guidance, the references the task names) and writes plan.md, or revises it for the reasons pending in
-/// <see cref="RunState.PlanRevisions"/>. When the profile names no repositories, the planner also proposes the targets
-/// (relay_propose_targets); Relay clones each new one and has the planner revise against it before the step ends, so the
-/// plan never names a repository the planner has not read.
+/// Understand phase. An agent researches the task and the standards that govern it (each target's own agent guidance,
+/// the references the brief names) and writes plan.md, or revises it for the reasons pending in
+/// <see cref="RunState.PlanRevisions"/>. The planner also chooses the repositories (relay_propose_targets); Relay clones
+/// each new one and has the planner revise against it before the step ends, so the plan never names a repository the
+/// planner has not read.
 /// </summary>
 public sealed class PlanStage : IStage
 {
@@ -22,8 +21,6 @@ public sealed class PlanStage : IStage
     public async Task<StageResult> ExecuteAsync(StageContext context, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
-        // From the profile, not the resolved targets: on a resumed run those include the planner's earlier proposal.
-        var proposeTargets = context.Config.Profiles.GetValueOrDefault(context.State.Profile ?? "default") is not { Targets.Count: > 0 };
         var transcript = Path.Combine(context.LogsDirectory, "agent-plan.log");
         IReadOnlyList<TargetDefinition> targets = context.Targets;
         List<string> revisions;
@@ -39,11 +36,11 @@ public sealed class PlanStage : IStage
             var result = await context.Agent.RunAsync(new AgentRequest
             {
                 Label = "plan",
-                Prompt = Prompts.Plan(context, proposeTargets, revise),
+                Prompt = Prompts.Plan(context, revise),
                 WorkingDirectory = context.RunDirectory,
                 ReadOnlyDirectories = [context.Config.Workspace],
                 SkillDirectories = RepositoryGuidance.SkillFolders(context.State.Targets),
-                Tools = AgentTools.AskQuestions | AgentTools.RecordAssumption | (proposeTargets ? AgentTools.ProposeTargets : AgentTools.None),
+                Tools = AgentTools.AskQuestions | AgentTools.RecordAssumption | AgentTools.ProposeTargets,
                 Timeout = context.AgentTimeout,
                 TranscriptFile = transcript,
             }, cancellationToken).ConfigureAwait(false);
@@ -54,7 +51,7 @@ public sealed class PlanStage : IStage
                 return StageResult.Fail(result.Error ?? "plan.md was not written", transcript);
             }
 
-            if (proposeTargets && result.ProposedTargets.Count > 0)
+            if (result.ProposedTargets.Count > 0)
             {
                 targets = result.ProposedTargets;
                 context.Targets = targets;
@@ -63,19 +60,18 @@ public sealed class PlanStage : IStage
                 context.Save();
             }
 
-            if (proposeTargets && targets.Count == 0)
+            if (targets.Count == 0)
             {
                 return StageResult.Fail($"the planner proposed no targets ({RelayToolbox.ProposeTargetsName} was not called)", context.PlanFile, transcript);
             }
 
-            // Held targets (waiting on an outside event) get no checkout, so they never trigger a revision.
-            var unseen = targets.Where(t => !t.Stretch && !seen.Contains(t.Id)).Select(t => t.Id).ToList();
+            var unseen = targets.Where(t => !seen.Contains(t.Id)).Select(t => t.Id).ToList();
             if (unseen.Count == 0 || groundings >= MaxGroundings)
             {
                 break;
             }
 
-            var clones = await ProvisionStage.ProvisionAsync(context, StageContext.TopologicalOrder([.. targets.Where(t => !t.Stretch)])).ConfigureAwait(false);
+            var clones = await ProvisionStage.ProvisionAsync(context, StageContext.TopologicalOrder(targets)).ConfigureAwait(false);
             if (!clones.Succeeded)
             {
                 return clones;
@@ -91,20 +87,13 @@ public sealed class PlanStage : IStage
             revise = Prompts.PlanAgainstCheckouts(cloned);
         }
 
-        foreach (var target in targets.Where(t => t.Stretch))
-        {
-            var record = context.State.GetOrAddTarget(target.Id);
-            record.Status = StepStatus.Skipped;
-            record.Note = "stretch: planned, not worked in this run";
-        }
-
         lock (context.State)
         {
             context.State.PlanRevisions.Clear();
         }
 
         context.Save();
-        var provisioned = await ProvisionStage.ProvisionAsync(context, StageContext.TopologicalOrder([.. targets.Where(t => !t.Stretch)])).ConfigureAwait(false);
+        var provisioned = await ProvisionStage.ProvisionAsync(context, StageContext.TopologicalOrder(targets)).ConfigureAwait(false);
         if (!provisioned.Succeeded)
         {
             return provisioned;

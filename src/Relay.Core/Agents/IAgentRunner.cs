@@ -1,4 +1,3 @@
-using Relay.Core.Config;
 using Relay.Core.Runs;
 
 namespace Relay.Core.Agents;
@@ -21,11 +20,14 @@ public enum AgentTools
     /// <summary>relay_review_verdict: the reviewer's findings and pass/fail; ends the agent's turn.</summary>
     ReviewVerdict = 4,
 
-    /// <summary>relay_propose_targets: the repositories to work on, when the profile names none.</summary>
+    /// <summary>relay_propose_targets: the repositories the work needs, chosen by the planner.</summary>
     ProposeTargets = 8,
 
     /// <summary>relay_report_plan_problem: the plan itself is wrong; ends the agent's turn and sends the run back to planning.</summary>
     ReportPlanProblem = 16,
+
+    /// <summary>relay_report_pull_request: a target's PR and its state (publish and CI agents); ends the agent's turn.</summary>
+    ReportPullRequest = 32,
 }
 
 public sealed class AgentRequest
@@ -53,6 +55,12 @@ public sealed class AgentRequest
     /// <summary>The agent may read and run read-only commands but not edit files (used by the reviewer).</summary>
     public bool ReadOnly { get; init; }
 
+    /// <summary>
+    /// The agent may change code hosts and trackers: MCP tools that are not read-only, and the commands in
+    /// policies.external_write_commands. Only the publish agent, which runs after the checks and review passed.
+    /// </summary>
+    public bool ExternalWrites { get; init; }
+
     /// <summary>Where the agent's transcript (messages and tool calls) is written.</summary>
     public string? TranscriptFile { get; init; }
 }
@@ -79,7 +87,29 @@ public sealed record AgentResult
 
     /// <summary>Why the plan is wrong, with the evidence (relay_report_plan_problem); null when the agent reported none.</summary>
     public string? PlanProblem { get; init; }
+
+    /// <summary>The target's PR and its state (relay_report_pull_request); null when the agent reported none.</summary>
+    public PullRequestReport? PullRequest { get; init; }
     public string? Error { get; init; }
+}
+
+/// <summary>What the publish or CI agent reports about a target's pull request.</summary>
+/// <param name="Details">For a failed CI run: each failed check with its failed steps, errors and log tail. Otherwise the PR's state.</param>
+public sealed record PullRequestReport(string Url, PullRequestStatus Status, string Details);
+
+public enum PullRequestStatus
+{
+    /// <summary>Publish opened the PR, or commented on the existing one.</summary>
+    Updated,
+    CiPending,
+
+    /// <summary>Every CI check on the latest commit passed, or the PR has none.</summary>
+    CiPassed,
+    CiFailed,
+    Merged,
+
+    /// <summary>Closed or abandoned without merging.</summary>
+    Closed,
 }
 
 public sealed class ReviewVerdict

@@ -1,6 +1,6 @@
 # Relay
 
-Relay is an autonomous SDLC engine for GitHub Copilot. Hand it a work item and it asks you what is ambiguous, plans against the repositories themselves, works each repository with an isolated Copilot agent in its own git worktree, verifies with real checks, has a second agent review the change, opens a draft pull request, keeps CI green, and writes a report of everything it did. Humans answer questions, review the pull requests and merge them. Azure DevOps and GitHub are both supported.
+Relay is an autonomous SDLC engine for GitHub Copilot. Hand it a task file (markdown: what to do, with links to the work items, pages and pipelines that define it) and it reads what the file links to, asks you what is ambiguous, plans against the repositories themselves, works each repository with an isolated Copilot agent in its own git worktree, verifies with real checks, has a second agent review the change, opens a draft pull request, keeps CI green, and writes a report of everything it did. Humans answer questions, review the pull requests and merge them. Azure DevOps and GitHub are both supported.
 
 ## Install
 
@@ -20,10 +20,10 @@ Relay keeps all its state in `.local/` inside this clone (git-ignored): `relay.y
 
 ```text
 relay init [--workspace DIR] [--artifacts DIR] [--config FILE]
-relay run  <ADO work item id | GitHub issue URL | file.md> [--profile NAME] [--until STAGE] [--accept-recommendations] [--config FILE]
+relay run  <task.md> [--until STAGE] [--accept-recommendations] [--config FILE]
 ```
 
-Running `relay run` again on the same work item resumes it: finished stages are skipped and nothing is pushed twice.
+Running `relay run` again on the same file resumes it: finished stages are skipped and nothing is pushed twice. Relay reads the file and what it links to again each time, and revises the plan when something that matters changed. See [examples/task.md](examples/task.md).
 
 - Relay opens a draft PR per repository once its checks and review pass, with no approval step in Relay: you review the PR, your team approves it, and branch policies gate the merge. The PR links are printed at the end and listed under **Next steps for you** at the top of `report.md`.
 - `--accept-recommendations` accepts the clarifying agent's recommended answers when nobody is at the terminal. Otherwise the run stops with the questions at the top of `report.md`, and the next `relay run` asks them.
@@ -37,7 +37,17 @@ stages:
   clarify: { enabled: false }
 ```
 
-Task types (profiles) go there too; see [examples/profile.yaml](examples/profile.yaml). Without a profile, the planning agent picks the repositories and checks itself.
+Agents read work items, pull requests, pipelines and documentation through MCP servers you list there, falling back to `az` and `gh`; the planning agent picks the repositories and checks itself. For example:
+
+```yaml
+agent:
+  mcp_servers:
+    Microsoft-Docs: { url: https://learn.microsoft.com/api/mcp }
+    ado: { command: npx, args: [-y, "@azure-devops/mcp@2.11.0", contoso, --authentication, azcli] }
+    enghub: { command: enghub-mcp, args: [start], read_only: true }   # its read tools do not declare themselves read-only
+```
+
+Only the agent that opens the pull request, after the checks and both reviews pass, may change a code host.
 
 ## What a run produces
 
@@ -45,6 +55,7 @@ Task types (profiles) go there too; see [examples/profile.yaml](examples/profile
 <artifacts>/runs/<run id>/
   report.md   what happened: open questions, status, time, tokens, stages, targets and PR state, decisions, drafts, assumptions
   run.json    the full state; resume reads it, the report is rendered from it
+  brief.md    the task file plus what Relay fetched for it, as every agent sees it
   plan.md     the agent's plan
   logs/       agent transcripts and command output
 ```
@@ -55,9 +66,9 @@ Task types (profiles) go there too; see [examples/profile.yaml](examples/profile
 intake → Understand (provision, plan, clarify) → [plan review gate] → Build (implement, verify) → [code review gate] → Ship (publish, ci) → wrapup
 ```
 
-Each phase loops until its gate passes. Relay drafts a plan against the repositories first, then asks you what the plan leaves open (starting with whether it understood the work item at all); your answers revise the plan, and the loop repeats until nothing material is open. After that it runs unattended. The two gates are independent read-only reviewers whose findings send the work back; they always run. An agent that finds the plan itself is wrong sends the run back to planning (at most twice; then you decide).
+Each phase loops until its gate passes. Relay drafts a plan against the repositories first, then asks you what the plan leaves open (starting with whether it understood the task at all); your answers revise the plan, and the loop repeats until nothing material is open. After that it runs unattended. The two gates are independent read-only reviewers whose findings send the work back; they always run. An agent that finds the plan itself is wrong sends the run back to planning (at most twice; then you decide).
 
-Plain commands (git, the checks, and the Azure DevOps and GitHub connectors over `az` and `gh`) do everything that does not need judgment: work items, PRs, CI status and failure logs, pipeline runs. Agents only clarify, plan, implement, review and fix. Agents decide small, reversible choices themselves and record them; irreversible, security or contract decisions come to you. See [docs/DESIGN.md](docs/DESIGN.md) for how and why, and [docs/BACKLOG.md](docs/BACKLOG.md) for what is next.
+Relay itself runs git, the checks and every push. Agents do the rest: fetch the task's sources, clarify, plan, implement, review, fix, open the pull request, watch CI and draft the status update. Agents decide small, reversible choices themselves and record them; irreversible, security or contract decisions come to you. See [docs/DESIGN.md](docs/DESIGN.md) for how and why, and [docs/BACKLOG.md](docs/BACKLOG.md) for what is next.
 
 ## Build and test
 
