@@ -61,7 +61,7 @@ public sealed class EndToEndTests
         CollectionAssert.AreEqual(new[]
             {
                 "intake", "plan", "plan", "clarify",
-                "intake", "plan", "clarify", "plan-review", "implement:app", "implement:app", "review:app", "publish:app", "ci:app", "wrapup",
+                "intake", "plan", "clarify", "plan-review", "implement:app", "implement:app", "review:app", "wrapup",
             }, agent.Labels,
             "intake reads the task on every invocation; the plan comes first and is revised against the target it proposed once cloned; "
             + "the clarifier's answers send it back for revision; completed steps never run again; a step that asked runs again once answered");
@@ -69,8 +69,6 @@ public sealed class EndToEndTests
         StringAssert.Contains(agent.LastPrompt["plan"], "rewrite the plan from the beginning", "answers that correct the understanding make the planner start over");
         StringAssert.Contains(agent.LastPrompt["clarify"], "plan.md", "the clarifier reads the draft plan");
         Assert.IsTrue(agent.ReviewWasReadOnly);
-        CollectionAssert.AreEqual(new[] { "publish:app" }, agent.LastRequest.Where(r => r.Value.ExternalWrites).Select(r => r.Key).ToArray(),
-            "only the publish agent may change a code host");
         Assert.HasCount(2, second.Invocations);
         Assert.HasCount(2, second.Decisions);
 
@@ -78,8 +76,8 @@ public sealed class EndToEndTests
         var pushed = await Git(_root, "--git-dir", remote, "cat-file", "-e", $"{branch}:hello.txt");
         Assert.IsTrue(pushed.Succeeded, $"{branch} on the remote should contain hello.txt");
         var target = second.Targets.Single();
-        Assert.AreEqual("https://example.com/pr/app", target.PullRequest, "the publish agent's pull request is recorded");
-        Assert.AreEqual(StepStatus.Succeeded, target.Steps["ci"]);
+        Assert.IsNull(target.PullRequest, "a plain git remote gets the push only: no pull request, no CI to watch");
+        CollectionAssert.DoesNotContain(agent.Labels, "publish:app");
         StringAssert.Contains(target.Checkout, Path.Combine("worktrees", second.RunId), "each run works in its own worktree");
         Assert.IsFalse(Directory.Exists(target.Checkout), "a pushed, clean worktree is removed at wrapup");
         Assert.IsTrue(Directory.Exists(target.Source), "the shared clone stays for the next run");
@@ -117,7 +115,7 @@ public sealed class EndToEndTests
     }
 
     [TestMethod]
-    public async Task SourceThatChangedAfterThePullRequestOpened_ReworksAndRepublishes_WithoutUsingTheAgentsPlanProblemBudget()
+    public async Task SourceThatChangedAfterTheRunShipped_ReworksAndPushesAgain_WithoutUsingTheAgentsPlanProblemBudget()
     {
         var (config, taskFile, remote) = await ArrangeAsync();
         var changed = (int call) => Reply("the work item changed") with { PlanProblem = $"Acceptance criteria changed (relay run {call})." };
@@ -139,12 +137,11 @@ public sealed class EndToEndTests
         StringAssert.Contains(agent.LastPrompt["intake"], "brief.previous.md", "intake compares with the previous brief");
         StringAssert.Contains(agent.LastPrompt["plan"], "Acceptance criteria changed (relay run 2).");
         StringAssert.Contains(agent.LastPrompt["plan"], "Add hello and world (2).", "the new brief is what the planner revises against");
-        foreach (var label in new[] { "implement:app", "publish:app", "ci:app", "wrapup" })
+        foreach (var label in new[] { "implement:app", "wrapup" })
         {
             Assert.AreEqual(2, agent.Labels.Count(l => l == label), $"{label} runs again for the revised plan");
         }
 
-        StringAssert.Contains(agent.LastPrompt["publish:app"], "If pull request https://example.com/pr/app is still open, comment on it", "the open PR gets the rework");
         var target = reworked.Targets.Single();
         Assert.IsTrue((await Git(_root, "--git-dir", remote, "cat-file", "-e", $"{target.Branch}:world.txt")).Succeeded, "the rework is pushed");
         Assert.AreEqual(0, reworked.PlanProblems, "intake's reports do not count against the agents' plan-problem budget");
@@ -560,10 +557,6 @@ public sealed class EndToEndTests
                 case "clarify":
                     // First round asks one question; the next round finds nothing open.
                     return call == 1 ? Ask("Which greeting?", "hello") : Reply("Clear.");
-                case "publish":
-                    return Reply("opened") with { PullRequest = new PullRequestReport($"https://example.com/pr/{request.Label.Split(':')[1]}", PullRequestStatus.Updated, "") };
-                case "ci":
-                    return Reply("green") with { PullRequest = new PullRequestReport($"https://example.com/pr/{request.Label.Split(':')[1]}", PullRequestStatus.CiPassed, "no approvals yet") };
                 case "wrapup":
                     return Reply("Status update for Add a hello file (prepared by Relay)");
                 default:

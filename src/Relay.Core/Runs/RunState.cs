@@ -158,7 +158,7 @@ public sealed class TargetRecord
     public string? ReviewedCommit { get; set; }
     public string? PullRequest { get; set; }
 
-    /// <summary>The PR's state as the CI agent last reported it: CI result, approvals, open threads.</summary>
+    /// <summary>The PR's state when Relay last read it: open, merged or closed, its CI checks, and what waits on people.</summary>
     public string? PullRequestState { get; set; }
     public string? Note { get; set; }
 

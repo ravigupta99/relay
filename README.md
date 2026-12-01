@@ -68,7 +68,7 @@ intake → Understand (provision, plan, clarify) → [plan review gate] → Buil
 
 Each phase loops until its gate passes. Relay drafts a plan against the repositories first, then asks you what the plan leaves open (starting with whether it understood the task at all); your answers revise the plan, and the loop repeats until nothing material is open. After that it runs unattended. The two gates are independent read-only reviewers whose findings send the work back; they always run. An agent that finds the plan itself is wrong sends the run back to planning (at most twice; then you decide).
 
-Relay itself runs git, the checks and every push. Agents do the rest: fetch the task's sources, clarify, plan, implement, review, fix, open the pull request, watch CI and draft the status update. Agents decide small, reversible choices themselves and record them; irreversible, security or contract decisions come to you. See [docs/DESIGN.md](docs/DESIGN.md) for how and why, and [docs/BACKLOG.md](docs/BACKLOG.md) for what is next.
+Relay itself runs git, the checks, every push, and the watch on each pull request's CI. Agents do the rest: fetch the task's sources, clarify, plan, implement, review, fix, open the pull request, read CI failures and draft the status update. Agents decide small, reversible choices themselves and record them; irreversible, security or contract decisions come to you. See [docs/DESIGN.md](docs/DESIGN.md) for how and why, and [docs/BACKLOG.md](docs/BACKLOG.md) for what is next.
 
 ## Build and test
 

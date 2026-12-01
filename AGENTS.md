@@ -17,8 +17,8 @@ Backlog: [docs/BACKLOG.md](docs/BACKLOG.md).
 - Every config key, CLI option, `run.json` field, stage and agent tool is surface someone must learn and Relay must
   keep working (docs/DESIGN.md, principle 11). A change that adds one names the workflow that needs it, and removes
   whatever it supersedes in the same change.
-- Reuse what exists before writing code: the Copilot SDK, MCP servers, the az and gh CLIs, git. Relay keeps no client
-  code for a service an existing tool already reaches.
+- Reuse what exists before writing code: the Copilot SDK, MCP servers, official CLIs and libraries, git. Write host
+  code only where it saves real time or tokens or must be exact (watching CI is the example), and keep it thin.
 - Every backlog item says what it removes or replaces, not only what it adds.
 
 ## Code quality

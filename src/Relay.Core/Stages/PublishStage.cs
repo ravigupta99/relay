@@ -1,5 +1,6 @@
 using System.Text;
 using Relay.Core.Agents;
+using Relay.Core.Connectors;
 using Relay.Core.Engine;
 using Relay.Core.Runs;
 
@@ -9,7 +10,7 @@ namespace Relay.Core.Stages;
 /// Pushes verified, reviewed work, then has an agent open the draft PR or comment on the one already open. Relay pushes
 /// itself with git (policy-checked, fast-forward only); the agent is the only one that may change a code host, through
 /// its MCP server or the az and gh CLIs. Each push and PR update is recorded by target and commit, so a resumed run
-/// never repeats one.
+/// never repeats one. A remote that is neither GitHub nor Azure DevOps gets the push only.
 /// </summary>
 public sealed class PublishStage : IStage
 {
@@ -73,7 +74,8 @@ public sealed class PublishStage : IStage
         }
 
         var prKey = $"pr:{target.Id}:{head}";
-        if (context.AlreadyWritten(prKey))
+        var host = CodeHost.For(target.Repo);
+        if (host is null || context.AlreadyWritten(prKey))
         {
             return;
         }
@@ -91,6 +93,15 @@ public sealed class PublishStage : IStage
             TranscriptFile = transcript,
         }, cancellationToken).ConfigureAwait(false);
         context.RecordAgent(result, target.Id);
+
+        // The URL is recorded, then read for CI and shown to people, so it must be this target's pull request: an agent
+        // that reports another repository's would otherwise have Relay watch and report the wrong one.
+        var url = result.PullRequest is { } reported ? host.PullRequestUrl(reported.Url) : null;
+        if (result.PullRequest is not null && url is null)
+        {
+            throw new InvalidOperationException($"{target.Id}: the publish agent reported {result.PullRequest.Url}, which is not a pull request of {target.Repo}.");
+        }
+
         if (result.PullRequest?.Status is PullRequestStatus.Merged or PullRequestStatus.Closed)
         {
             // The rework is pushed to its branch, but no pull request shows it; whether it becomes a new one is for people.
@@ -103,7 +114,7 @@ public sealed class PublishStage : IStage
             throw new InvalidOperationException($"{target.Id}: the publish agent did not report an opened or updated pull request ({result.Error ?? "see " + transcript}).");
         }
 
-        record.PullRequest = result.PullRequest.Url;
+        record.PullRequest = url;
         context.RecordWrite(prKey, $"{target.Id} PR {record.PullRequest} updated");
     }
 

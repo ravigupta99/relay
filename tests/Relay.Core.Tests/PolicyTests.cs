@@ -32,6 +32,18 @@ public sealed class PolicyTests
         Assert.IsFalse(policy.EvaluateShell("az repos pr create --draft true --auto-complete true", externalWrites: true).Allowed);
         Assert.IsFalse(policy.EvaluateShell("gh api graphql -f query='mutation { mergePullRequest(input: {}) { clientMutationId } }'", externalWrites: true).Allowed);
         Assert.IsTrue(policy.EvaluateShell("az repos pr create --draft true --title x", externalWrites: true).Allowed, "opening a draft PR is the publish agent's job");
+        Assert.IsFalse(policy.EvaluateShell("gh pr create --title x --body-file b.md", externalWrites: true).Allowed, "a PR Relay opens is always a draft");
+        Assert.IsTrue(policy.EvaluateShell("gh pr create --title \"x\" --draft --body-file b.md", externalWrites: true).Allowed);
+        Assert.IsFalse(policy.EvaluateShell("gh pr new --title x", externalWrites: true).Allowed, "gh pr new is gh pr create");
+        Assert.IsFalse(policy.EvaluateShell("gh pr create --draft=false --title x", externalWrites: true).Allowed);
+        Assert.IsFalse(policy.EvaluateShell("gh pr create --title x --body \"drops the -d flag\"", externalWrites: true).Allowed,
+            "a flag mentioned in PR text is not the flag");
+        Assert.IsFalse(policy.EvaluateShell("az repos pr create --title x -d \"Body text\"", externalWrites: true).Allowed,
+            "az's -d is --description, not the draft flag");
+        Assert.IsFalse(PolicyEngine.EvaluateMcpWrite("ado-repo_pull_request_write", Json("""{"action": "create", "title": "x"}""")).Allowed,
+            "the ADO tool opens a ready PR unless isDraft is set");
+        Assert.IsTrue(PolicyEngine.EvaluateMcpWrite("ado-repo_pull_request_thread_write", Json("""{"action": "create", "content": "Relay update"}""")).Allowed,
+            "commenting on the PR is the publish agent's job");
         Assert.IsFalse(PolicyEngine.EvaluateMcpWrite("ado-repo_pull_request_write", Json("""{"action": "vote", "vote": "Approved"}""")).Allowed);
         Assert.IsFalse(PolicyEngine.EvaluateMcpWrite("ado-repo_pull_request_write", Json("""{"action": "update", "autoComplete": true}""")).Allowed);
         Assert.IsFalse(PolicyEngine.EvaluateMcpWrite("github-merge_pull_request", null).Allowed);

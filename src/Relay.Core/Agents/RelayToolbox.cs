@@ -100,10 +100,9 @@ internal sealed class RelayToolbox
         if (tools.HasFlag(AgentTools.ReportPullRequest))
         {
             result.Add(Define(ReportPullRequest, ReportPullRequestName, terminal: true, """
-                Report the target's pull request and its state, then end your turn. Relay records the URL, and for a CI
-                result decides what happens next: waits and asks again while CI is pending, or gives a failure to a fix
-                agent. For a failure, the details must let that agent fix it without looking again: each failed check,
-                its failed steps, their error messages and the end of their logs.
+                Report the target's pull request, then end your turn: Updated once you opened it or commented on it, or
+                Merged or Closed when it was no longer open and you changed nothing. Relay records the URL and watches
+                the pull request's checks itself.
                 """));
         }
 
@@ -224,20 +223,14 @@ internal sealed class RelayToolbox
 
     private string ReportPullRequest(
         [Description("The pull request's web URL.")] string url,
-        [Description("Its state.")] PullRequestStatus status,
-        [Description("For CiFailed: each failed check with its failed steps, error messages and log tail. Otherwise: approvals, open threads and checks waiting on people.")] string details)
+        [Description("Updated, Merged or Closed.")] PullRequestStatus status)
     {
         if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out _))
         {
             throw new ArgumentException("Give the pull request's full web URL.");
         }
 
-        if (status == PullRequestStatus.CiFailed && string.IsNullOrWhiteSpace(details))
-        {
-            throw new ArgumentException("Give the failed checks, their failed steps, errors and log tails.");
-        }
-
-        lock (_gate) { _pullRequest = new PullRequestReport(url.Trim(), status, details?.Trim() ?? ""); }
+        lock (_gate) { _pullRequest = new PullRequestReport(url.Trim(), status); }
         return "Reported. End your turn now.";
     }
 

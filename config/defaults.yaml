@@ -20,8 +20,8 @@ stages:
     with: { review_cycles: "1" }
   # Ship
   publish: {}        # Relay pushes; an agent opens the draft PR (or comments on it), linking the task's work items; people review and merge
-  ci:                # an agent reads the PR's checks every poll_seconds; failures go to a bounded fix loop that passes verify and review before Relay pushes
-    with: { poll_seconds: "300", wait_minutes: "120", no_checks_minutes: "10" }
+  ci:                # Relay reads the PR's CI checks every poll_seconds; a failure's logs are read by an agent, fixed, verified and reviewed before Relay pushes
+    with: { poll_seconds: "60", wait_minutes: "120", no_checks_minutes: "10" }
   wrapup: {}         # agent: stakeholder update (PRs and the pipelines the brief and plan name), drafted into the report
 policies:
   outbound_messages: DraftOnly   # DraftOnly: messages for people are drafted into the report; Off: none are written
@@ -35,7 +35,7 @@ policies:
   # pass; every other agent only reads (the same rule applies to MCP tools that are not read-only). Approving, voting,
   # merging, auto-completing and taking a PR out of draft are denied to every agent by a rule built into Relay.
   external_write_commands:
-    - '\bgh\s+(pr|issue)\s+(create|comment|edit|review|close|reopen|ready|lock|unlock|delete|transfer|pin)\b'
+    - '\bgh\s+(pr|issue)\s+(create|new|comment|edit|review|close|reopen|ready|lock|unlock|delete|transfer|pin)\b'
     - '\bgh\s+api\b.*\s(-X|--method)\s*(POST|PATCH|PUT|DELETE)\b'
     - '\bgh\s+api\b.*\s(-f|-F|--field|--raw-field|--input)\s'
     - '\baz\s+repos\s+pr\s+(create|update|set-vote|reviewer\s+add|work-item\s+add|policy\s+queue)\b'

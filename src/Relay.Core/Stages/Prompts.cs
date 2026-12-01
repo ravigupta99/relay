@@ -270,22 +270,15 @@ internal static class Prompts
         the work items listed under "Work items" in {context.BriefFile}.
         """;
 
-    public static string Ci(StageContext context, TargetDefinition target, TargetRecord record, TimeSpan sincePush, TimeSpan noChecksGrace) => $"""
-        You are Relay's CI agent for target '{target.Id}'. {Unattended} Read pull request {record.PullRequest} of
-        {target.Repo}, read-only, through the repository host's MCP server (Azure DevOps or GitHub), or az and gh. Relay
-        pushed commit {record.HeadCommit} {sincePush.TotalMinutes:0} minutes ago.
+    public static string CiFailure(StageContext context, TargetDefinition target, TargetRecord record, string failedChecks) => $"""
+        You are Relay's CI agent for target '{target.Id}'. {Unattended} These CI checks failed on pull request
+        {record.PullRequest} of {target.Repo}, for commit {record.HeadCommit}:
+        {failedChecks}
 
-        Look at the checks on that commit. CI checks are builds and tests (pipelines, Actions workflows and the statuses
-        they post). Checks that wait on people (required reviewers, resolved comments, linked work items, sign-offs) are
-        not CI: list them in the details, but they never make CI pending or failed. Then call
-        {RelayToolbox.ReportPullRequestName} with one status:
-        - Merged or Closed, when the pull request is no longer open.
-        - CiFailed, when a CI check failed. The details give, for each failed check, its failed steps, their error
-          messages and the end of their logs, fetched now, so a fix agent can act without looking again.
-        - CiPending, when a CI check is queued or running, or none has appeared yet and the push is less than
-          {noChecksGrace.TotalMinutes:0} minutes old.
-        - CiPassed, when every CI check passed, or none appeared within {noChecksGrace.TotalMinutes:0} minutes of the push.
-        For the other statuses, the details list approvals, open review threads and the checks waiting on people.
+        Read each failure, read-only, through the repository host's MCP server (Azure DevOps or GitHub) or az and gh:
+        its failed steps, their error messages and the end of their logs. Your final reply is exactly that, per check,
+        and nothing else; a fix agent acts on it without looking again, so copy errors and log lines as they are. Do not
+        try to fix anything.
         {FetchedContent}{Environment(context)}
         """;
 

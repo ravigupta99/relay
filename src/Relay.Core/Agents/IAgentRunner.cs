@@ -26,7 +26,7 @@ public enum AgentTools
     /// <summary>relay_report_plan_problem: the plan itself is wrong; ends the agent's turn and sends the run back to planning.</summary>
     ReportPlanProblem = 16,
 
-    /// <summary>relay_report_pull_request: a target's PR and its state (publish and CI agents); ends the agent's turn.</summary>
+    /// <summary>relay_report_pull_request: the PR the publish agent opened or updated; ends the agent's turn.</summary>
     ReportPullRequest = 32,
 }
 
@@ -88,27 +88,23 @@ public sealed record AgentResult
     /// <summary>Why the plan is wrong, with the evidence (relay_report_plan_problem); null when the agent reported none.</summary>
     public string? PlanProblem { get; init; }
 
-    /// <summary>The target's PR and its state (relay_report_pull_request); null when the agent reported none.</summary>
+    /// <summary>The PR the publish agent opened or updated (relay_report_pull_request); null when it reported none.</summary>
     public PullRequestReport? PullRequest { get; init; }
     public string? Error { get; init; }
 }
 
-/// <summary>What the publish or CI agent reports about a target's pull request.</summary>
-/// <param name="Details">For a failed CI run: each failed check with its failed steps, errors and log tail. Otherwise the PR's state.</param>
-public sealed record PullRequestReport(string Url, PullRequestStatus Status, string Details);
+/// <summary>What the publish agent reports about a target's pull request.</summary>
+public sealed record PullRequestReport(string Url, PullRequestStatus Status);
 
 public enum PullRequestStatus
 {
-    /// <summary>Publish opened the PR, or commented on the existing one.</summary>
+    /// <summary>The agent opened the PR, or commented on the one already open.</summary>
     Updated,
-    CiPending,
 
-    /// <summary>Every CI check on the latest commit passed, or the PR has none.</summary>
-    CiPassed,
-    CiFailed,
+    /// <summary>People merged the PR before this update, so the agent changed nothing.</summary>
     Merged,
 
-    /// <summary>Closed or abandoned without merging.</summary>
+    /// <summary>The PR was closed or abandoned before this update, so the agent changed nothing.</summary>
     Closed,
 }
 

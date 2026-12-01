@@ -21,8 +21,8 @@ Ordered by return on investment within each phase; numbers are stable ids, not r
 | Test guard | A change that disables, skips or deletes tests fails verification (`policies.test_guard`) |
 | Live transcripts | Agent transcripts (messages, tool calls, tool result tails) are appended as the session runs |
 | Fix never undoes the work | A fix that leaves no net change is discarded; failures the change did not cause go to a human |
-| Code hosts through MCP servers (#35) | No connector code: agents use the MCP servers in `agent.mcp_servers` (passed to every session; verified live with Microsoft Learn, Engineering Hub and `@azure-devops/mcp` signing in unattended) and `az`/`gh`. Only the publish agent, after both gates, may change a code host (non-read-only MCP tools, `policies.external_write_commands`); approving and merging stay denied for every agent |
-| CI loop | A CI agent reads the PR's checks every `poll_seconds` and reports passed, pending or failed with the failure's steps and logs; Relay fixes, re-checks, reviews and pushes; checks waiting on people are reported, not waited for |
+| Code hosts through MCP servers (#35) | Agents use the MCP servers in `agent.mcp_servers` (passed to every session; verified live with Microsoft Learn, Engineering Hub and `@azure-devops/mcp` signing in unattended) and `az`/`gh`. Only the publish agent, after both gates, may change a code host (non-read-only MCP tools, `policies.external_write_commands`); approving and merging stay denied for every agent, and the PRs Relay opens are always drafts; Relay checks a reported PR URL belongs to the target's repository |
+| CI loop | Relay reads the PR's CI checks itself every `poll_seconds` (`gh`; `az` with ADO policy types: blocking builds are CI, the rest waits on people; verified live on a GitHub and an ADO PR); on a failure one agent session reads the failed steps and logs; Relay fixes, re-checks, reviews and pushes |
 | Worktree per run and target | Shared clone per repository; parallel runs never collide; clean, pushed worktrees removed at wrapup |
 | No approval gates | Relay opens a draft PR once checks and review pass, and pushes CI fixes the same way; PR review and branch policies are the human gate; Relay never merges |
 | Planning sees the repositories | Targets the planner proposes are cloned and the planner revises against their code and agent guidance before the clarifier and the critic see the plan |
@@ -65,7 +65,7 @@ Ordered by return on investment within each phase; numbers are stable ids, not r
 | 10 | **Separate leftover changes from agent changes:** before implement, commit anything already uncommitted in its own, distinctly labelled commit | Clear audit of who changed what | — | Aider |
 | 11 | **Worktree setup commands:** per-target `setup` commands (restore, generate) run once when a worktree is created | Fresh worktrees start cold | — | Archon `worktree.postCreate` |
 | 12 | **Decompose stage:** create or update ADO child tasks per target; parent and child exchange only instructions and a structured summary | Progress visible on the board without context blow-up | — | Roo Code boomerang |
-| 13 | **PR review comments to the fix agent:** open human review threads (the CI agent already reads them) become fix input, and Relay replies on the thread | Closes the review loop without a human relaying comments | — | Principle 2 |
+| 13 | **PR review comments to the fix agent:** open human review threads become fix input, and Relay replies on the thread | Closes the review loop without a human relaying comments | — | Principle 2 |
 | 14 | Budget limits: stop a run at `max_ai_credits` or `max_active_minutes` | Unattended runs must not run away | — | Squad bounded loops; Dynamic Workflows limits |
 | 15 | Fork-based publish when the user has no push rights | Many upstream repositories accept pull requests only from forks | — | — |
 
@@ -108,7 +108,7 @@ Ordered by return on investment within each phase; numbers are stable ids, not r
 - The publish agent's ADO writes are not yet exercised live (P0 #2).
 - When a changed source reworks a target whose pull request people already merged or closed, Relay pushes the rework to the target's branch and stops that target: a person opens a new pull request or starts a new task file.
 - Relay relies on MCP servers' own read-only declarations: a write tool a server wrongly declares read-only would be allowed for every agent (the 2026-12-01 probe found `@azure-devops/mcp` declares correctly).
-- Opening the PR and judging CI are agent work, so they are less predictable than code; each CI read is an agent session, every `poll_seconds` (5 minutes by default).
+- Opening the PR is agent work, so its text and work item links can vary between runs; drafts and the right repository are enforced in code. Publish and CI on a real host are covered by focused tests and live runs, not by the end-to-end tests, whose remote is a local git repository.
 - Mutating live tests are never run without approval.
 - A run is one plan and one PR per target, and runs in the foreground: closing the terminal or sleeping the machine stops it (`relay run` resumes it). Multi-PR, multi-day work is backlog #40.
 - Windows is the only tested platform. The shell layer supports bash, but it is untested.

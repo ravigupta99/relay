@@ -53,13 +53,13 @@ public sealed class AgentToolTests
         Assert.AreEqual(30, target.Checks.Single().TimeoutMinutes);
 
         await Assert.ThrowsAsync<ArgumentException>(async () => await tools[RelayToolbox.ReportPullRequestName].InvokeAsync(Args("""
-            {"url": "https://example.com/pr/1", "status": "CiFailed", "details": ""}
+            {"url": "pull request 12", "status": "Updated"}
             """)));
-        Assert.IsNull(toolbox.PullRequest, "a CI failure without its details is rejected: the fix agent would have nothing to act on");
+        Assert.IsNull(toolbox.PullRequest, "Relay needs the URL to check the pull request belongs to the target");
         await tools[RelayToolbox.ReportPullRequestName].InvokeAsync(Args("""
-            {"url": "https://example.com/pr/1", "status": "CiFailed", "details": "build: step 'test' failed"}
+            {"url": "https://github.com/octo-org/octo-repo/pull/12", "status": "Closed"}
             """));
-        Assert.AreEqual(PullRequestStatus.CiFailed, toolbox.PullRequest!.Status);
+        Assert.AreEqual(PullRequestStatus.Closed, toolbox.PullRequest!.Status);
     }
 
     private static AIFunctionArguments Args(string json) =>

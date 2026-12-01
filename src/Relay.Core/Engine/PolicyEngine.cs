@@ -53,6 +53,11 @@ public sealed partial class PolicyEngine(Policies policies)
             return HumanDecision;
         }
 
+        if (OpensNonDraftPullRequest(commandText))
+        {
+            return DraftsOnly;
+        }
+
         if (OutboundMessage().IsMatch(commandText))
         {
             return PolicyDecision.Deny("agents do not message people; describe the message in your final summary instead");
@@ -63,12 +68,51 @@ public sealed partial class PolicyEngine(Policies policies)
 
     /// <summary>
     /// Checks an MCP call that changes external state, which only the publish agent gets this far with. Whatever server
-    /// offers it, approving, voting, merging, auto-completing or taking a pull request out of draft stays with people.
+    /// offers it, approving, voting, merging, auto-completing or taking a pull request out of draft stays with people,
+    /// and a pull request Relay opens is always a draft. Argument names are the ones the Azure DevOps and GitHub MCP
+    /// servers use; other servers' write tools pass unless their names say merge, approve or vote.
     /// </summary>
-    public static PolicyDecision EvaluateMcpWrite(string toolName, JsonElement? arguments) =>
-        HumanDecisionTool().IsMatch(toolName) || (arguments is { } args && HumanDecisionArgument().IsMatch(args.GetRawText()))
-            ? HumanDecision
-            : PolicyDecision.Allow;
+    public static PolicyDecision EvaluateMcpWrite(string toolName, JsonElement? arguments)
+    {
+        ArgumentNullException.ThrowIfNull(toolName);
+        var args = arguments is { ValueKind: JsonValueKind.Object } a ? a : default;
+        var draft = Flag(args, "isDraft") ?? Flag(args, "draft");
+        if (HumanDecisionTool().IsMatch(toolName)
+            || Is(args, "action", "vote")
+            || Is(args, "event", "approve")
+            || Flag(args, "autoComplete") is true
+            || draft is false)
+        {
+            return HumanDecision;
+        }
+
+        // ADO opens a PR with repo_pull_request_write and action "create" (its thread tool also has a "create" action, for
+        // comments, so the tool name must match exactly); GitHub's tool is create_pull_request.
+        var createsPullRequest = toolName.Contains("create_pull_request", StringComparison.OrdinalIgnoreCase)
+            || (toolName.EndsWith("repo_pull_request_write", StringComparison.OrdinalIgnoreCase) && Is(args, "action", "create"));
+        return createsPullRequest && draft is not true ? DraftsOnly : PolicyDecision.Allow;
+
+        static bool Is(JsonElement element, string name, string value) =>
+            element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var property)
+            && property.ValueKind == JsonValueKind.String && string.Equals(property.GetString(), value, StringComparison.OrdinalIgnoreCase);
+
+        static bool? Flag(JsonElement element, string name) =>
+            element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var property)
+            && property.ValueKind is JsonValueKind.True or JsonValueKind.False
+                ? property.GetBoolean()
+                : null;
+    }
+
+    /// <summary>
+    /// A PR create without an explicit draft flag: both CLIs open a PR ready for review by default. Quoted arguments are
+    /// removed first, so a title or body that mentions --draft cannot stand in for the flag.
+    /// </summary>
+    private static bool OpensNonDraftPullRequest(string commandText)
+    {
+        var options = QuotedArgument().Replace(commandText, " ");
+        return (GhPullRequestCreate().IsMatch(options) && !GhDraftFlag().IsMatch(options))
+            || (AzPullRequestCreate().IsMatch(options) && !AzDraftFlag().IsMatch(options));
+    }
 
     /// <summary>Checks a push Relay is about to make. Relay never force-pushes.</summary>
     public PolicyDecision EvaluatePush(string branch) =>
@@ -100,13 +144,29 @@ public sealed partial class PolicyEngine(Policies policies)
         """, RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace)]
     private static partial Regex HumanDecisionCommand();
 
-    // Tool names such as merge_pull_request; arguments such as ADO's {"action": "vote"} or {"autoComplete": true}, and
-    // GitHub's {"event": "APPROVE"} or {"draft": false}. Keys are matched with their quotes, so PR text never matches.
+    /// <summary>Tool names such as merge_pull_request; the arguments that ask for the same are checked by name.</summary>
     [GeneratedRegex(@"merge|approve|vote", RegexOptions.IgnoreCase)]
     private static partial Regex HumanDecisionTool();
 
-    [GeneratedRegex(@"""(action|event)""\s*:\s*""(vote|approve|merge)""|""auto_?complete""\s*:\s*true|""(is_?draft|draft)""\s*:\s*false", RegexOptions.IgnoreCase)]
-    private static partial Regex HumanDecisionArgument();
+    private static readonly PolicyDecision DraftsOnly =
+        PolicyDecision.Deny("Relay opens pull requests as drafts only: pass the draft flag (gh pr create --draft, az repos pr create --draft true, isDraft or draft: true)");
+
+    [GeneratedRegex(@"\bgh\s+pr\s+(create|new)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex GhPullRequestCreate();
+
+    /// <summary>gh: --draft, -d or --draft=true.</summary>
+    [GeneratedRegex(@"\s(--draft|-d)(=true)?(?=\s|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex GhDraftFlag();
+
+    [GeneratedRegex(@"\baz\s+repos\s+pr\s+create\b", RegexOptions.IgnoreCase)]
+    private static partial Regex AzPullRequestCreate();
+
+    /// <summary>az: --draft, bare or with true, yes or on. Its -d is --description, never the draft flag.</summary>
+    [GeneratedRegex(@"\s--draft(\s+(true|yes|on))?(?=\s|$)(?!\s+(false|no|off)\b)", RegexOptions.IgnoreCase)]
+    private static partial Regex AzDraftFlag();
+
+    [GeneratedRegex(@"""[^""]*""|'[^']*'")]
+    private static partial Regex QuotedArgument();
 
     [GeneratedRegex(@"\b(Send-MailMessage|send-email|az\s+communication|teams\s+message)\b", RegexOptions.IgnoreCase)]
     private static partial Regex OutboundMessage();
