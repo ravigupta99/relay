@@ -113,6 +113,15 @@ public sealed class RelayEngine
             store.Save(state);
             ReportWriter.Write(state, runDirectory);
             TryDelete(tempDirectory);
+            try
+            {
+                QuestionsFile.Sync(state, runDirectory);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The run's outcome stands; the questions are also at the top of report.md.
+                _log($"Could not update {QuestionsFile.Name}: {ex.Message}");
+            }
         }
     }
 
@@ -273,7 +282,7 @@ public sealed class RelayEngine
 
             if (!await AnswerOpenQuestionsAsync(context, run.CancellationToken).ConfigureAwait(false))
             {
-                Stop(state, RunStatus.AwaitingAnswers, "Waiting for answers to the questions at the top of report.md. Run again to answer them.");
+                Stop(state, RunStatus.AwaitingAnswers, AwaitingAnswersMessage);
                 return Outcome.Stopped;
             }
 
@@ -294,7 +303,7 @@ public sealed class RelayEngine
             if (result.Pause is { } pause)
             {
                 Stop(state, pause, pause == RunStatus.AwaitingAnswers
-                    ? "Waiting for answers to the questions at the top of report.md. Run again to answer them."
+                    ? AwaitingAnswersMessage
                     : result.Summary);
                 return Outcome.Stopped;
             }
@@ -315,6 +324,9 @@ public sealed class RelayEngine
 
         return StopsHere(run, id) ? Outcome.Stopped : Outcome.Done;
     }
+
+    private const string AwaitingAnswersMessage =
+        "Waiting for answers: write them in " + QuestionsFile.Name + " in the run folder, then run again (or run again in a terminal to answer there).";
 
     /// <summary>Pauses the run when <paramref name="id"/> is the step --until names.</summary>
     private bool StopsHere(RunScope run, string id)
@@ -411,7 +423,10 @@ public sealed class RelayEngine
         return result;
     }
 
-    /// <summary>Asks a human every open question at once and records the answers as decisions. False when nobody answered.</summary>
+    /// <summary>
+    /// Takes the answers to every open question at once, from questions.md when the developer answered them there,
+    /// otherwise from <see cref="IHuman"/>, and records them as decisions. False when nobody answered.
+    /// </summary>
     private async Task<bool> AnswerOpenQuestionsAsync(StageContext context, CancellationToken cancellationToken)
     {
         var state = context.State;
@@ -421,7 +436,17 @@ public sealed class RelayEngine
         }
 
         var asked = DateTimeOffset.UtcNow;
-        var answers = await _human.AnswerAsync(state.OpenQuestions, cancellationToken).ConfigureAwait(false);
+        var answers = QuestionsFile.Read(state.OpenQuestions, context.RunDirectory, out var missing);
+        var fromFile = answers is not null;
+        if (missing is not null)
+        {
+            // Partly answered: the developer is answering in the file, so nothing else (a prompt, accepted
+            // recommendations) may decide the rest or discard what they wrote.
+            _log(missing + "; the run waits for the rest.");
+            return false;
+        }
+
+        answers ??= await _human.AnswerAsync(state.OpenQuestions, cancellationToken).ConfigureAwait(false);
         if (answers is null)
         {
             return false;
@@ -439,8 +464,9 @@ public sealed class RelayEngine
         {
             state.HumanTouches.Add(new HumanTouch
             {
-                At = DateTimeOffset.UtcNow, Kind = "answers", Detail = $"Answered {answers.Count} question(s)",
-                Minutes = Math.Max(0.5, (DateTimeOffset.UtcNow - asked).TotalMinutes),
+                At = DateTimeOffset.UtcNow, Kind = "answers",
+                Detail = fromFile ? $"Answered {answers.Count} question(s) in {QuestionsFile.Name} (time spent not measured)" : $"Answered {answers.Count} question(s)",
+                Minutes = fromFile ? 0 : Math.Max(0.5, (DateTimeOffset.UtcNow - asked).TotalMinutes),
             });
         }
 

@@ -52,7 +52,7 @@ public sealed class EndToEndTests
         Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status, first.Message);
         var firstReport = File.ReadAllText(Path.Combine(RunDirectory(first), "report.md"));
         StringAssert.Contains(firstReport, "## Questions for you");
-        StringAssert.Contains(firstReport, "## Next steps for you\n\n- Answer 2 question(s)".ReplaceLineEndings(), "what the run needs from you comes first");
+        StringAssert.Contains(firstReport, "## Next steps for you\n\n- Answer 2 question(s) (below) in [questions.md](questions.md)".ReplaceLineEndings(), "what the run needs from you comes first");
 
         var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
 
@@ -244,6 +244,39 @@ public sealed class EndToEndTests
             "a clarifier that skips the map is told so, instead of passing for one that found nothing open");
         StringAssert.StartsWith(state.Decisions.First().Question, "Is Relay's understanding right?", "the retry's confirmation is asked");
         StringAssert.Contains(File.ReadAllText(Path.Combine(RunDirectory(state), "logs", "clarify-1-decisions.md")), "[settled: brief] Which file?");
+    }
+
+    [TestMethod]
+    public async Task QuestionsAnsweredInQuestionsMd_ReachTheRun_WithoutATerminal()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var agent = new ScriptedAgent(remote);
+        var nobody = new ScriptedHuman(answer: false);
+
+        var waiting = await Run(config, taskFile, agent, nobody, until: "plan_review");
+        var file = Path.Combine(RunDirectory(waiting), QuestionsFile.Name);
+        Assert.AreEqual(RunStatus.AwaitingAnswers, waiting.Status, waiting.Message);
+        Answer(file, 0, "recommended");
+        var partial = await Run(config, taskFile, agent, nobody, until: "plan_review");
+        Assert.AreEqual(RunStatus.AwaitingAnswers, partial.Status, "an empty answer keeps the run waiting");
+        StringAssert.Contains(File.ReadAllText(file), "Answer: recommended", "Relay never overwrites answers to the questions still open");
+
+        Answer(file, 1, "Say hi instead.\nAnd keep it short.");
+        var answered = await Run(config, taskFile, agent, nobody, until: "plan_review");
+
+        Assert.AreEqual(RunStatus.Paused, answered.Status, answered.Message);
+        CollectionAssert.AreEqual(new[] { "Yes, as stated", "Say hi instead.\nAnd keep it short." }, answered.Decisions.Select(d => d.Answer.ReplaceLineEndings("\n")).ToList(),
+            "'recommended' takes the recommendation; an answer may span lines");
+        StringAssert.Contains(agent.LastPrompt["plan"], "Say hi instead.", "the answers reach the planner");
+        Assert.IsFalse(File.Exists(file), "answered questions are decisions in run.json; the file goes");
+
+        static void Answer(string path, int question, string text)
+        {
+            var lines = File.ReadAllLines(path).ToList();
+            var at = lines.Select((l, i) => (l, i)).Where(x => x.l.StartsWith("Answer:", StringComparison.Ordinal)).ElementAt(question).i;
+            lines[at] = "Answer: " + text;
+            File.WriteAllLines(path, lines);
+        }
     }
 
     [TestMethod]

@@ -26,7 +26,7 @@ relay run  <task.md> [--until STAGE] [--accept-recommendations] [--config FILE]
 Running `relay run` again on the same file resumes it: finished stages are skipped and nothing is pushed twice. Relay reads the file and what it links to again each time, and revises the plan when something that matters changed. See [examples/task.md](examples/task.md).
 
 - Relay opens a draft PR per repository once its checks and review pass, with no approval step in Relay: you review the PR, your team approves it, and branch policies gate the merge. The PR links are printed at the end and listed under **Next steps for you** at the top of `report.md`.
-- `--accept-recommendations` accepts the clarifying agent's recommended answers when nobody is at the terminal. Otherwise the run stops with the questions at the top of `report.md`, and the next `relay run` asks them.
+- `--accept-recommendations` accepts the clarifying agent's recommended answers when nobody is at the terminal. Otherwise the run stops and writes its questions to `questions.md` in the run folder: answer each in place, then `relay run` again (run in a terminal, it also asks them there).
 
 ## One config file
 
@@ -55,6 +55,7 @@ Agents only read through these servers: no agent may change a code host or track
 <artifacts>/runs/<run id>/
   report.md   what happened: open questions, status, time, tokens, stages, targets and PR state, decisions, drafts, assumptions
   run.json    the full state; resume reads it, the report is rendered from it
+  questions.md  while the run waits for you: its questions, each with an Answer: line to fill in
   brief.md    the task file plus what Relay and the intake agent fetched for it, as every agent sees it
   sources/    the work items, issues and pull requests the task file links, fetched verbatim by Relay
   plan.md     the agent's plan

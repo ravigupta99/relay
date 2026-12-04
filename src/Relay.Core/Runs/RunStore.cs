@@ -61,14 +61,16 @@ public sealed class RunStore
     /// Sync clients (OneDrive) and antivirus briefly lock a file they are reading, which fails a write or rename with
     /// IOException or UnauthorizedAccessException. Waits and retries for up to about 10 seconds before giving up.
     /// </summary>
-    internal static void Retry(Action write)
+    internal static void Retry(Action write) => Retry(() => { write(); return true; });
+
+    /// <summary>The same for a read of a file a sync client or antivirus may hold.</summary>
+    internal static T Retry<T>(Func<T> access)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                write();
-                return;
+                return access();
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && attempt < 20)
             {

@@ -136,7 +136,7 @@ public static class ReportWriter
         var rerun = Inv($"`relay run \"{state.TaskFile}\"`");
         if (state.OpenQuestions.Count > 0)
         {
-            steps.Add(Inv($"Answer {state.OpenQuestions.Count} question(s) (below): run {rerun} again and it asks them."));
+            steps.Add(Inv($"Answer {state.OpenQuestions.Count} question(s) (below) in [{Engine.QuestionsFile.Name}]({Engine.QuestionsFile.Name}), then run {rerun} again; or run it in a terminal and answer there."));
         }
 
         if (state.Status == RunStatus.Failed)
