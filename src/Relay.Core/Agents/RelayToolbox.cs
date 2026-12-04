@@ -17,6 +17,7 @@ internal sealed class RelayToolbox
     public const string ReviewVerdictName = "relay_review_verdict";
     public const string ProposeTargetsName = "relay_propose_targets";
     public const string ReportPlanProblemName = "relay_report_plan_problem";
+    public const string MapDecisionsName = "relay_map_decisions";
 
     public static string Shell => OperatingSystem.IsWindows() ? "PowerShell 7 (pwsh -NoProfile -Command <command>)" : "bash -lc <command>";
 
@@ -26,6 +27,8 @@ internal sealed class RelayToolbox
     private readonly List<TargetDefinition> _targets = [];
     private ReviewVerdict? _verdict;
     private readonly List<string> _pipelines = [];
+    private List<MappedDecision>? _decisionMap;
+    private string? _understanding;
     private string? _planProblem;
 
     public IReadOnlyList<Question> Questions { get { lock (_gate) { return [.. _questions]; } } }
@@ -33,6 +36,8 @@ internal sealed class RelayToolbox
     public IReadOnlyList<TargetDefinition> Targets { get { lock (_gate) { return [.. _targets]; } } }
     public ReviewVerdict? Verdict { get { lock (_gate) { return _verdict; } } }
     public IReadOnlyList<string> Pipelines { get { lock (_gate) { return [.. _pipelines]; } } }
+    public IReadOnlyList<MappedDecision>? DecisionMap { get { lock (_gate) { return _decisionMap is null ? null : [.. _decisionMap]; } } }
+    public string? Understanding { get { lock (_gate) { return _understanding; } } }
     public string? PlanProblem { get { lock (_gate) { return _planProblem; } } }
 
     /// <summary>Adds an assumption that did not come through a tool (the SDK's own ask-the-user tool, answered unattended).</summary>
@@ -86,6 +91,17 @@ internal sealed class RelayToolbox
                 takes contributions (CONTRIBUTING, README, its agent guidance) and set contribution and
                 contributionSource from it. Relay checks every field before it clones and again against the checkout,
                 and gives you anything wrong to correct.
+                """));
+        }
+
+        if (tools.HasFlag(AgentTools.MapDecisions))
+        {
+            result.Add(Define(MapDecisions, MapDecisionsName, terminal: true, """
+                Give your decision map and end your turn: every decision the task and the plan involve, each settled (and
+                by what: the run context, the brief, a decision already made, or what you looked up, with its source) or
+                open. Relay asks a human every open decision, all at once, and the plan is revised with the answers. A
+                decision is open only when it changes the result and nothing settles it; a fact you can look up is never
+                open. Give understanding when the prompt asks for it.
                 """));
         }
 
@@ -211,6 +227,40 @@ internal sealed class RelayToolbox
         return $"Recorded {valid.Count} target(s).";
     }
 
+    private string MapDecisions(
+        [Description("Every decision you mapped, settled and open, in the order a human should read them.")] DecisionEntry[] decisions,
+        [Description("Only when the prompt asks for it: Relay's understanding of the task as the plan has it (goal and "
+            + "acceptance criteria, in a few lines), which Relay asks the developer to confirm.")] string? understanding = null)
+    {
+        var valid = (decisions ?? []).Where(d => !string.IsNullOrWhiteSpace(d.Decision)).ToList();
+        if (valid.Count == 0)
+        {
+            throw new ArgumentException("Map at least one decision. When the task leaves nothing open, list what you checked as settled, with what settles each.");
+        }
+
+        if (valid.FirstOrDefault(d => !d.Open && string.IsNullOrWhiteSpace(d.SettledBy)) is { } unsettled)
+        {
+            throw new ArgumentException($"Say what settles: {unsettled.Decision}");
+        }
+
+        if (valid.FirstOrDefault(d => d.Open && string.IsNullOrWhiteSpace(d.Recommendation)) is { } open)
+        {
+            throw new ArgumentException($"Give a recommendation for the open decision: {open.Decision}");
+        }
+
+        lock (_gate)
+        {
+            _decisionMap = [.. valid.Select(d => new MappedDecision(d.Decision.Trim(), d.Open, d.SettledBy?.Trim()))];
+            _understanding = string.IsNullOrWhiteSpace(understanding) ? null : understanding.Trim();
+            _questions.AddRange(valid.Where(d => d.Open).Select(d => new Question
+            {
+                Text = d.Decision.Trim(), Why = d.Why, Recommendation = d.Recommendation, Options = [.. d.Options ?? []],
+            }));
+        }
+
+        return "Recorded. Relay asks the open decisions. End your turn now.";
+    }
+
     private string ReportPlanProblem(
         [Description("What in the plan is wrong and what it should say instead.")] string problem,
         [Description("The evidence: files and lines, documentation, command output.")] string evidence)
@@ -235,6 +285,14 @@ internal sealed class RelayToolbox
         [property: Description("file:line, or the area when no single line applies.")] string? Location,
         [property: Description("What is wrong and why it matters.")] string Problem,
         [property: Description("The fix you suggest.")] string? Fix = null);
+
+    internal sealed record DecisionEntry(
+        [property: Description("The decision, as one question.")] string Decision,
+        [property: Description("True when nothing settles it and it changes the result: Relay asks a human.")] bool Open,
+        [property: Description("Settled decisions: what settles it (run context, brief, a decision already made, or what you looked up, with its source).")] string? SettledBy = null,
+        [property: Description("Open decisions: what changes depending on the answer.")] string? Why = null,
+        [property: Description("Open decisions: the answer you recommend.")] string? Recommendation = null,
+        [property: Description("Open decisions: short answer options, the recommendation first.")] string[]? Options = null);
 
     internal sealed record ProposedTarget(
         [property: Description("Short name, for example 'api' or 'net'.")] string Id,

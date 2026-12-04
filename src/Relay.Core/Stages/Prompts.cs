@@ -38,18 +38,20 @@ internal static class Prompts
         ## Brief
         {Brief(context)}
 
-        This is round {context.State.ClarifyRounds + 1}. In your reply, list the decisions you mapped, each marked
-        settled (and by what: run context, brief, a decision already made, or what you looked up) or open. If any
-        are open, call {RelayToolbox.AskQuestionsName} once with all of them. If none are, do not call it.
+        This is round {context.State.ClarifyRounds + 1}. Finish by calling {RelayToolbox.MapDecisionsName} once with every
+        decision you mapped, each settled (and by what) or open; Relay asks the open ones.
         {(firstRound ? FirstRoundConfirmation : "")}
         """;
 
     /// <summary>A misread task is the costliest mistake, so the developer sees Relay's understanding once, up front.</summary>
     private static readonly string FirstRoundConfirmation = $"""
-        This is the first round, so also ask one question, first in the {RelayToolbox.AskQuestionsName} call, that states
-        Relay's understanding of the task as the plan has it (goal and acceptance criteria, in a few lines) and asks
-        whether it is right; recommend "yes, as stated". Ask it even when nothing else is open.
+        This is the first round, so also give understanding in that call: Relay's understanding of the task as the plan
+        has it (goal and acceptance criteria, in a few lines). Relay asks the developer to confirm it.
         """;
+
+    /// <summary>What a clarifier's earlier attempt left out of its decision map.</summary>
+    public static string ClarifyIncomplete(string missing) =>
+        $"Your earlier attempt was incomplete: {missing}. Map the decisions again and call {RelayToolbox.MapDecisionsName}.";
 
     /// <summary>The plan revision a round of clarifying answers causes.</summary>
     public static string ClarifyAnswers(int round) => $"""
@@ -417,5 +419,4 @@ internal static class Prompts
         return line.Length > 200 ? line[..200] : line;
     }
 
-    public static string Tail(string text, int length = 4000) => text.Length > length ? text[^length..] : text;
 }

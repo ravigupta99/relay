@@ -25,6 +25,12 @@ public enum AgentTools
 
     /// <summary>relay_report_plan_problem: the plan itself is wrong; ends the agent's turn and sends the run back to planning.</summary>
     ReportPlanProblem = 16,
+
+    /// <summary>
+    /// relay_map_decisions: the clarifier's decision map, every decision settled (and by what) or open; Relay asks the
+    /// open ones and, in the first round, the confirmation of its understanding. Ends the agent's turn.
+    /// </summary>
+    MapDecisions = 32,
 }
 
 public sealed class AgentRequest
@@ -79,9 +85,21 @@ public sealed record AgentResult
     /// <summary>Pipelines the planner wants reported when the run finishes (relay_propose_targets).</summary>
     public IReadOnlyList<string> ProposedPipelines { get; init; } = [];
 
+    /// <summary>The clarifier's decision map (relay_map_decisions); null when the agent gave none.</summary>
+    public IReadOnlyList<MappedDecision>? DecisionMap { get; init; }
+
+    /// <summary>Relay's understanding of the task as the clarifier states it for confirmation (relay_map_decisions).</summary>
+    public string? Understanding { get; init; }
+
     /// <summary>Why the plan is wrong, with the evidence (relay_report_plan_problem); null when the agent reported none.</summary>
     public string? PlanProblem { get; init; }
     public string? Error { get; init; }
+}
+
+/// <summary>A decision the clarifier mapped: open (asked) or settled, and then by what.</summary>
+public sealed record MappedDecision(string Decision, bool Open, string? SettledBy)
+{
+    public override string ToString() => Open ? $"- [open] {Decision}" : $"- [settled: {SettledBy}] {Decision}";
 }
 
 public sealed class ReviewVerdict

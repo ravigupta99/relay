@@ -131,9 +131,9 @@ public sealed class CiStage : IStage
     }
 
     /// <summary>
-    /// What a fix agent needs to know about the failures: each failed check with its link, and what Relay read behind it
-    /// (failed steps, errors, the end of their logs, and the full logs saved under logs/). A check Relay cannot read (a
-    /// third-party app, a host it cannot reach) is listed with its link, which the fix agent can read itself.
+    /// What a fix agent needs to know about the failures: each failed check with its link, and the paths of the full
+    /// logs Relay saved for it under logs/, never an excerpt. A check Relay cannot read (a third-party app, a host it
+    /// cannot reach) is listed with its link, which the fix agent can read itself.
     /// </summary>
     private static async Task<string> FailureDetailsAsync(StageContext context, TargetDefinition target, TargetRecord record,
         IReadOnlyList<CheckResult> failed, int cycle, CancellationToken cancellationToken)

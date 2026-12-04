@@ -141,6 +141,8 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
                 Verdict = toolbox.Verdict,
                 ProposedTargets = toolbox.Targets,
                 ProposedPipelines = toolbox.Pipelines,
+                DecisionMap = toolbox.DecisionMap,
+                Understanding = toolbox.Understanding,
                 PlanProblem = toolbox.PlanProblem,
             };
         }
@@ -231,6 +233,17 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
     /// </summary>
     private static UserInputResponse Answer(string question, AgentTools tools, RelayToolbox toolbox, Transcript transcript)
     {
+        if (tools.HasFlag(AgentTools.MapDecisions))
+        {
+            // The clarifier's questions are for the developer: deciding them here would hide exactly what it must surface.
+            transcript.Append("question (to the decision map): " + question);
+            return new UserInputResponse
+            {
+                Answer = $"No human is watching this session, so do not decide it: list it as an open decision, with why it matters, options and a recommendation, in {RelayToolbox.MapDecisionsName}. Relay asks the developer.",
+                WasFreeform = true,
+            };
+        }
+
         var answer = "No human is watching this session. If the choice is reversible and low-risk, choose the most reasonable option, "
             + (tools.HasFlag(AgentTools.RecordAssumption) ? $"record it with {RelayToolbox.RecordAssumptionName}, " : "state it in your final summary, ")
             + "and continue."

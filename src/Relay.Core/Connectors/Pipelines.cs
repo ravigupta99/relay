@@ -12,13 +12,11 @@ namespace Relay.Core.Connectors;
 /// </summary>
 public static class Pipelines
 {
-    /// <summary>Last part of each failed step's log a fix agent gets inline; the full logs are files it can read.</summary>
-    private const int TailLines = 80;
-
     /// <summary>
-    /// What a failed CI check's run reports: each failed step, its errors and the end of its log, with the full logs
-    /// saved under <paramref name="logStem"/> (logs/ci-target-cycle-n). Throws when the link is not a run Relay can read,
-    /// or the host cannot be read; the fix agent then gets the link and reads it itself.
+    /// Where a failed CI check's run is written down: each failed step's full log, saved under
+    /// <paramref name="logStem"/> (logs/ci-target-cycle-n), named by its path only. The fix agent reads the whole log
+    /// itself; an excerpt chosen for it drops the line that explains the failure. Throws when the link is not a run
+    /// Relay can read, or the host cannot be read; the fix agent then gets the link and reads it itself.
     /// </summary>
     public static async Task<string> FailureAsync(CommandRunner commands, string link, string workingDirectory, string logStem,
         CancellationToken cancellationToken)
@@ -32,7 +30,7 @@ public static class Pipelines
                 : ["run", "view", "--job", run.JobId, "--repo", run.Repository, "--log-failed"];
             var log = logStem + ".log";
             var output = await JsonAsync(commands, "gh", args, workingDirectory, log, cancellationToken).ConfigureAwait(false);
-            return $"Failed steps' log (full: {log}), last {TailLines} lines:\n{Tail(output.Split('\n'))}";
+            return $"The failed steps' full log: {log}";
         }
 
         if (Links.AzureBuildRun(link) is { } build)
@@ -66,26 +64,26 @@ public static class Pipelines
         }
 
         var text = new StringBuilder();
-        foreach (var (step, n) in steps.Take(5).Select((s, i) => (s, i + 1)))
+        foreach (var (step, n) in steps.Select((s, i) => (s, i + 1)))
         {
-            text.AppendLine($"Failed step '{Text(step, "name")}' ({Text(step, "type")}, {Text(step, "result")}):");
+            // The errors the build recorded for the step head its file, followed by the step's whole log.
+            var content = new List<string> { $"Failed step '{Text(step, "name")}' ({Text(step, "type")}, {Text(step, "result")})" };
             if (step.TryGetProperty("issues", out var issues) && issues.ValueKind == JsonValueKind.Array)
             {
-                foreach (var issue in issues.EnumerateArray().Where(i => Text(i, "type") == "error").Take(10))
-                {
-                    text.AppendLine($"  error: {Text(issue, "message")}");
-                }
+                content.AddRange(issues.EnumerateArray().Where(i => Text(i, "type") == "error").Select(i => $"error: {Text(i, "message")}"));
             }
 
             if (step.TryGetProperty("log", out var logRef) && logRef.ValueKind == JsonValueKind.Object && Text(logRef, "id") is { } logId)
             {
                 var raw = await JsonAsync(commands, Az, ["devops", "invoke", "--org", org, "--area", "build", "--resource", "logs", .. route,
                     $"logId={logId}", "--api-version", "7.1", "--output", "json"], workingDirectory, null, cancellationToken).ConfigureAwait(false);
-                var lines = LogLines(raw);
-                var file = $"{logStem}-{n}.log";
-                await File.WriteAllLinesAsync(file, lines, cancellationToken).ConfigureAwait(false);
-                text.AppendLine($"  Full log: {file}. Last {TailLines} lines:").AppendLine(Tail(lines));
+                content.Add("");
+                content.AddRange(LogLines(raw).Select(l => l.TrimEnd('\r')));
             }
+
+            var file = $"{logStem}-{n}.log";
+            await File.WriteAllLinesAsync(file, content, cancellationToken).ConfigureAwait(false);
+            text.AppendLine($"Failed step '{Text(step, "name")}': its errors and full log are in {file}");
         }
 
         return text.Length == 0 ? "The build's timeline shows no failed step." : text.ToString().TrimEnd();
@@ -139,7 +137,4 @@ public static class Pipelines
             : $"{Text(latest, "result") ?? Text(latest, "status")}: {Text(latest, "buildNumber")} on {Text(latest, "sourceBranch")}, "
                 + $"{Text(latest, "finishTime") ?? "started " + Text(latest, "startTime")} ({org}/{Uri.EscapeDataString(pipeline.Name)}/_build/results?buildId={Text(latest, "id")})";
     }
-
-    private static string Tail(IReadOnlyList<string> lines) =>
-        string.Join("\n", lines.Skip(Math.Max(0, lines.Count - TailLines)).Select(l => l.TrimEnd('\r')));
 }

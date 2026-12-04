@@ -190,7 +190,7 @@ public sealed class VerifyStage : IStage
         }
 
         var text = new StringBuilder("Relay's change guards found problems with this change:\n")
-            .AppendLine(string.Join("\n", findings.Take(30)))
+            .AppendLine(string.Join("\n", findings))
             .Append("Fix the cause instead: restore disabled or deleted tests, undo changes outside the target's paths and to ")
             .Append("package-manager files the plan does not name, and remove secrets. If the change truly requires one of these, ")
             .Append("say why in your final summary; Relay asks a human whether to allow it. If the work needs files outside the ")
@@ -235,7 +235,7 @@ public sealed class VerifyStage : IStage
         throw new AwaitingAnswersException($"[{context.Stage.Id}:{record.Id}] guard findings need a human decision.");
     }
 
-    /// <summary>Returns null when every check passes, otherwise the tail of the first failure.</summary>
+    /// <summary>Returns null when every check passes, otherwise the first failure and the path of its full output.</summary>
     private static async Task<string?> RunChecksAsync(StageContext context, TargetDefinition target, TargetRecord record,
         int cycle, CancellationToken cancellationToken)
     {
@@ -246,7 +246,8 @@ public sealed class VerifyStage : IStage
             var result = await context.Commands.RunShellAsync(check.Command, cwd, TimeSpan.FromMinutes(check.TimeoutMinutes), log, cancellationToken).ConfigureAwait(false);
             if (!result.Succeeded)
             {
-                return $"Check '{check.Name}' (`{check.Command}`) exited {result.ExitCode}{(result.TimedOut ? " (timed out)" : "")}. Full output: {log}\nLast part of it:\n{Prompts.Tail(result.Output)}";
+                // The whole output, by path: an excerpt drops the line that explains the failure.
+                return $"Check '{check.Name}' (`{check.Command}`) exited {result.ExitCode}{(result.TimedOut ? " (timed out)" : "")}. Read its full output: {log}";
             }
         }
 

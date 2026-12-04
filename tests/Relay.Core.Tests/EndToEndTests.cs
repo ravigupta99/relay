@@ -52,7 +52,7 @@ public sealed class EndToEndTests
         Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status, first.Message);
         var firstReport = File.ReadAllText(Path.Combine(RunDirectory(first), "report.md"));
         StringAssert.Contains(firstReport, "## Questions for you");
-        StringAssert.Contains(firstReport, "## Next steps for you\n\n- Answer 1 question(s)".ReplaceLineEndings(), "what the run needs from you comes first");
+        StringAssert.Contains(firstReport, "## Next steps for you\n\n- Answer 2 question(s)".ReplaceLineEndings(), "what the run needs from you comes first");
 
         var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
 
@@ -72,7 +72,7 @@ public sealed class EndToEndTests
         StringAssert.Contains(agent.LastPrompt["clarify"], "plan.md", "the clarifier reads the draft plan");
         Assert.IsTrue(agent.ReviewWasReadOnly);
         Assert.HasCount(2, second.Invocations);
-        Assert.HasCount(2, second.Decisions);
+        Assert.HasCount(3, second.Decisions, "the confirmation of Relay's understanding, the clarifier's open decision and the implementer's question");
 
         var branch = $"relay/{second.RunId}/app";
         var pushed = await Git(_root, "--git-dir", remote, "cat-file", "-e", $"{branch}:hello.txt");
@@ -99,7 +99,7 @@ public sealed class EndToEndTests
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
             ("intake", _) => await Write(Path.Combine(request.WorkingDirectory, "intake-notes.md"), "## Further sources\n\nRelease policy: preview APIs ship as beta.\n"),
-            ("clarify", _) => Reply("Clear."),
+            ("clarify", _) => Clarified(),
             ("plan-review", 1) => Verdict(pass: false, "the plan ignores AGENTS.md's release rule"),
             _ => null,
         });
@@ -114,8 +114,8 @@ public sealed class EndToEndTests
         var checkout = state.Targets.Single().Checkout!;
         StringAssert.Contains(agent.LastPrompt["clarify"], checkout, "clarify sees the checkout of the target the planner proposed");
         StringAssert.Contains(agent.LastPrompt["clarify"], "AGENTS.md", "and the repository's own agent guidance");
-        CollectionAssert.AreEqual(new[] { "intake", "plan", "plan", "clarify", "plan-review", "plan", "clarify", "plan-review" }, agent.Labels,
-            "a blocking plan finding sends the run back to Understand once: the planner revises and the clarifier looks again");
+        CollectionAssert.AreEqual(new[] { "intake", "plan", "plan", "clarify", "plan", "clarify", "plan-review", "plan", "clarify", "plan-review" }, agent.Labels,
+            "the confirmed understanding revises the plan; a blocking plan finding sends the run back to Understand once: the planner revises and the clarifier looks again");
         StringAssert.Contains(agent.LastPrompt["plan"], "the plan ignores AGENTS.md's release rule");
     }
 
@@ -126,7 +126,7 @@ public sealed class EndToEndTests
         var changed = (int call) => Reply("the work item changed") with { PlanProblem = $"Acceptance criteria changed (relay run {call})." };
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
-            ("clarify", _) => Reply("Clear."),
+            ("clarify", _) => Clarified(),
             ("intake", >= 2) => await Write(Path.Combine(request.WorkingDirectory, "intake-notes.md"), $"## Further sources\n\nAdd hello and world ({call}).\n").ContinueWith(_ => changed(call)),
             ("implement:app", 2) => await Write(Path.Combine(request.WorkingDirectory, "world.txt")),
             _ => null,
@@ -162,12 +162,12 @@ public sealed class EndToEndTests
         var (config, taskFile, remote) = await ArrangeAsync();
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
-            ("clarify", _) => Reply("Clear."),
+            ("clarify", _) => Clarified(),
             ("plan-review", <= 2) => await Task.FromResult(Verdict(pass: false, "the plan never says which release type ships")),
             _ => null,
         });
 
-        var first = await Run(config, taskFile, agent, new ScriptedHuman(answer: false), until: "implement");
+        var first = await Run(config, taskFile, agent, new NoAnswersFor("plan_review", new ScriptedHuman(answer: true)), until: "implement");
 
         Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status, first.Message);
         StringAssert.Contains(first.OpenQuestions.Single().Text, "the plan never says which release type ships");
@@ -187,7 +187,7 @@ public sealed class EndToEndTests
         var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
-            ("clarify", _) => Reply("Clear."),
+            ("clarify", _) => Clarified(),
             ("plan", 1) => await File.WriteAllTextAsync(Path.Combine(request.WorkingDirectory, "plan.md"), "# Plan\n").ContinueWith(_ => Reply("planned") with
             {
                 ProposedTargets = [Target("guess", remote, check)],
@@ -198,7 +198,7 @@ public sealed class EndToEndTests
         var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "plan_review");
 
         Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
-        CollectionAssert.AreEqual(new[] { "intake", "plan", "plan", "plan", "clarify", "plan-review" }, agent.Labels,
+        CollectionAssert.AreEqual(new[] { "intake", "plan", "plan", "plan", "clarify", "plan", "clarify", "plan-review" }, agent.Labels,
             "each newly proposed target is cloned and planned against before the critic runs");
         CollectionAssert.AreEqual(new[] { "app" }, state.Targets.Select(t => t.Id).ToArray(), "the dropped target leaves the run");
         Assert.IsFalse(Directory.Exists(Path.Combine(config.Workspace, "worktrees", state.RunId, "guess")), "and so does its worktree");
@@ -210,7 +210,7 @@ public sealed class EndToEndTests
         var (config, taskFile, remote) = await ArrangeAsync();
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
-            ("clarify", _) => Reply("Clear."),
+            ("clarify", _) => Clarified(),
             ("implement:app", <= 3) => await Task.FromResult(Reply("stopped") with { PlanProblem = $"report {call}: the plan edits a file that does not exist" }),
             _ => null,
         });
@@ -219,10 +219,31 @@ public sealed class EndToEndTests
 
         Assert.AreEqual(RunStatus.Succeeded, state.Status, state.Message);
         Assert.AreEqual(2, state.PlanProblems, "two reports send the run back on their own");
-        StringAssert.Contains(state.Decisions.Single().Question, "report 3", "the third goes to a human");
+        StringAssert.Contains(state.Decisions.Single(d => d.Stage != "clarify").Question, "report 3", "the third goes to a human");
         Assert.AreEqual(4, agent.Labels.Count(l => l == "implement:app"));
         Assert.AreEqual(4, agent.Labels.Count(l => l == "plan-review"), "the first plan and each of the three revisions pass the plan review gate");
         StringAssert.Contains(agent.LastPrompt["plan"], "report 3: the plan edits a file that does not exist", "the report reaches the planner");
+    }
+
+    [TestMethod]
+    public async Task ClarifierThatGivesNoDecisionMap_RunsAgainWithTheReason_AndItsMapIsKept()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("clarify", 1) => await Task.FromResult(Reply("Nothing is open.")),
+            ("clarify", 2) => Clarified(),
+            ("clarify", _) => Clarified(),
+            _ => null,
+        });
+
+        var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "plan_review");
+
+        Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
+        StringAssert.Contains(agent.Requests.Where(r => r.Label == "clarify").ElementAt(1).Prompt, $"without calling {RelayToolbox.MapDecisionsName}",
+            "a clarifier that skips the map is told so, instead of passing for one that found nothing open");
+        StringAssert.StartsWith(state.Decisions.First().Question, "Is Relay's understanding right?", "the retry's confirmation is asked");
+        StringAssert.Contains(File.ReadAllText(Path.Combine(RunDirectory(state), "logs", "clarify-1-decisions.md")), "[settled: brief] Which file?");
     }
 
     [TestMethod]
@@ -309,7 +330,7 @@ public sealed class EndToEndTests
         var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
-            ("clarify", _) => Reply("Clear."),
+            ("clarify", _) => Clarified(),
             ("implement:api", 1) => await Task.FromResult(Ask("Change the wire format?", "no")),
             _ => null,
         }, targets: [Target("api", remote, check), Target("docs", remote, check), Target("client", remote, check, "api")]);
@@ -404,7 +425,7 @@ public sealed class EndToEndTests
         wrongSource.ContributionSource = "CONTRIBUTING.md";
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
-            ("clarify", _) => Reply("Clear."),
+            ("clarify", _) => Clarified(),
             ("plan", 1) => await Plan(request, wrongBase),
             ("plan", 3) => await Plan(request, wrongSource),
             _ => null,
@@ -511,6 +532,19 @@ public sealed class EndToEndTests
     };
 
     private string RunDirectory(RunState state) => Path.Combine(_root, "artifacts", "runs", state.RunId);
+
+    /// <summary>
+    /// A clarifier's decision map as relay_map_decisions records it: every open decision becomes a question, and the
+    /// first call states the understanding, which Relay asks the developer to confirm. Later calls restate it too, which
+    /// Relay must ignore.
+    /// </summary>
+    private static AgentResult Clarified(params (string Question, string Recommendation)[] open) =>
+        Reply("Mapped.") with
+        {
+            Understanding = "Create hello.txt at the repository root.",
+            DecisionMap = [new MappedDecision("Which file?", false, "brief"), .. open.Select(o => new MappedDecision(o.Question, true, null))],
+            Questions = [.. open.Select(o => new Question { Text = o.Question, Why = "contract", Recommendation = o.Recommendation })],
+        };
 
     private static AgentResult Ask(string question, string recommendation) =>
         Reply("Stopping for a decision.") with { Questions = [new Question { Text = question, Why = "contract", Recommendation = recommendation }] };
@@ -629,8 +663,8 @@ public sealed class EndToEndTests
                 case "plan-review":
                     return Verdict(pass: true);
                 case "clarify":
-                    // First round asks one question; the next round finds nothing open.
-                    return call == 1 ? Ask("Which greeting?", "hello") : Reply("Clear.");
+                    // First round asks one open decision with the confirmation; the next round finds nothing open.
+                    return call == 1 ? Clarified(("Which greeting?", "hello")) : Clarified();
                 default:
                     return Reply("done");
             }

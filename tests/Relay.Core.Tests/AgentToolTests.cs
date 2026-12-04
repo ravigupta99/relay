@@ -57,6 +57,21 @@ public sealed class AgentToolTests
         CollectionAssert.AreEqual(new[] { "specs" }, target.DependsOn);
         Assert.AreEqual(30, target.Checks.Single().TimeoutMinutes);
         CollectionAssert.AreEqual(new[] { "https://github.com/o/r/actions/workflows/release.yml" }, toolbox.Pipelines.ToList());
+
+        var clarifier = new RelayToolbox();
+        var map = clarifier.Create(AgentTools.MapDecisions).Single();
+        await Assert.ThrowsAsync<ArgumentException>(async () => await map.InvokeAsync(Args("""
+            {"decisions": [{"decision": "Which api-version?", "open": false}]}
+            """)));
+        Assert.IsNull(clarifier.DecisionMap, "a settled decision must say what settles it");
+        await map.InvokeAsync(Args("""
+            {"understanding": "Ship the stable SDK at 2026-10-01.",
+             "decisions": [{"decision": "Which api-version?", "open": false, "settledBy": "brief"},
+                           {"decision": "Major or minor version?", "open": true, "why": "breaking changes", "recommendation": "major"}]}
+            """));
+        CollectionAssert.AreEqual(new[] { "Major or minor version?" }, clarifier.Questions.Select(q => q.Text).ToList(), "every open decision is asked, and only those");
+        Assert.AreEqual("Ship the stable SDK at 2026-10-01.", clarifier.Understanding);
+        Assert.HasCount(2, clarifier.DecisionMap!);
     }
 
     private static AIFunctionArguments Args(string json) =>

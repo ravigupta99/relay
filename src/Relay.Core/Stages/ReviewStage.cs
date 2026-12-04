@@ -144,7 +144,7 @@ public sealed class ReviewStage : IStage
         // Kept across rounds and invocations: the next reviewer must confirm each one is resolved, so a blocking finding
         // is never dropped just because a fresh reviewer happened not to look there.
         record.OpenFindings = result.Verdict is null
-            ? [new ReviewFinding(true, "", $"The reviewer gave no verdict ({RelayToolbox.ReviewVerdictName} was not called). Its last message:\n{Prompts.Tail(result.FinalMessage)}", null)]
+            ? [new ReviewFinding(true, "", $"The reviewer gave no verdict ({RelayToolbox.ReviewVerdictName} was not called). Its last message:\n{result.FinalMessage}", null)]
             : [.. result.Verdict.Findings.Where(f => f.Blocking)];
         record.Note = "review: " + Prompts.FirstLine(record.OpenFindings[0].ToString());
         context.Save();

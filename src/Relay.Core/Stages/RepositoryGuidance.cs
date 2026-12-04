@@ -9,7 +9,6 @@ namespace Relay.Core.Stages;
 /// </summary>
 internal static class RepositoryGuidance
 {
-    private const int MaxFiles = 40;
     private static readonly string Skills = Path.Combine(".github", "skills");
 
     /// <summary>Guidance files in <paramref name="checkout"/>, relative to it, with forward slashes.</summary>
@@ -19,7 +18,6 @@ internal static class RepositoryGuidance
             .Concat(Find(checkout, Path.Combine(".github", "instructions"), "*.md"))
             .Concat(Find(checkout, Skills, "SKILL.md"))
             .Concat(Find(checkout, Path.Combine(".github", "agents"), "*.md"))
-            .Take(MaxFiles)
             .Select(f => f.Replace('\\', '/'))];
 
     /// <summary>The skill folders of the provisioned, in-scope targets that have one.</summary>
