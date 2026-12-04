@@ -88,19 +88,41 @@ public static class Sources
         var project = Field("System.TeamProject");
         if (project is not null)
         {
-            var comments = await JsonAsync(commands, Az, ["devops", "invoke", "--org", org, "--area", "wit", "--resource", "comments",
-                "--route-parameters", $"project={project}", $"workItemId={item.Id}", "--api-version", "7.1-preview.4", "--output", "json"],
-                workingDirectory, Path.ChangeExtension(log, ".comments.log"), cancellationToken).ConfigureAwait(false);
-            using var list = JsonDocument.Parse(comments);
-            var all = list.RootElement.TryGetProperty("comments", out var c) ? c.EnumerateArray().ToList() : [];
-            if (all.Count > 0)
+            text.Append(await CommentsAsync(commands, org, project, item.Id, workingDirectory, Path.ChangeExtension(log, ".comments.log"), cancellationToken).ConfigureAwait(false));
+        }
+
+        return text.ToString();
+    }
+
+    /// <summary>
+    /// The work item's discussion, oldest first. The comments API is still a preview, so a failure there costs the
+    /// discussion only, said in the text, not the item itself.
+    /// </summary>
+    private static async Task<string> CommentsAsync(CommandRunner commands, string org, string project, string id, string workingDirectory, string log,
+        CancellationToken cancellationToken)
+    {
+        string json;
+        try
+        {
+            json = await JsonAsync(commands, Az, ["devops", "invoke", "--org", org, "--area", "wit", "--resource", "comments",
+                "--route-parameters", $"project={project}", $"workItemId={id}", "--api-version", "7.1-preview", "--output", "json"],
+                workingDirectory, log, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return $"\n## Comments\n\nRelay could not read the comments ({ex.Message.Split('\n')[0]}).\n";
+        }
+
+        using var list = JsonDocument.Parse(json);
+        var all = list.RootElement.TryGetProperty("comments", out var c) ? c.EnumerateArray().ToList() : [];
+        var text = new StringBuilder();
+        if (all.Count > 0)
+        {
+            text.AppendLine().AppendLine("## Comments");
+            foreach (var comment in all.OrderBy(x => Text(x, "createdDate"), StringComparer.Ordinal))
             {
-                text.AppendLine().AppendLine("## Comments");
-                foreach (var comment in all.OrderBy(x => Text(x, "createdDate"), StringComparer.Ordinal))
-                {
-                    var author = comment.TryGetProperty("createdBy", out var by) ? Text(by, "displayName") : null;
-                    text.AppendLine().AppendLine($"### {author} at {Text(comment, "createdDate")}").AppendLine().AppendLine(Text(comment, "text"));
-                }
+                var author = comment.TryGetProperty("createdBy", out var by) ? Text(by, "displayName") : null;
+                text.AppendLine().AppendLine($"### {author} at {Text(comment, "createdDate")}").AppendLine().AppendLine(Text(comment, "text"));
             }
         }
 
