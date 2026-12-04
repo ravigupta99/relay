@@ -63,6 +63,9 @@ public sealed class StageContext
 
     /// <summary>The task file plus what intake fetched for it; its text is <see cref="RunState.Brief"/>.</summary>
     public string BriefFile => Path.Combine(RunDirectory, "brief.md");
+
+    /// <summary>What the intake agent found beyond Relay's own fetches; Relay appends it to the brief.</summary>
+    public string IntakeNotesFile => Path.Combine(RunDirectory, "intake-notes.md");
     public string LogsDirectory => Path.Combine(RunDirectory, "logs");
     public TimeSpan AgentTimeout => TimeSpan.FromMinutes(Config.Limits.AgentTimeoutMinutes);
 

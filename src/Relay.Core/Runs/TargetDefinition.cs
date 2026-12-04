@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Relay.Core.Runs;
 
 /// <summary>
@@ -22,6 +24,37 @@ public sealed class TargetDefinition
 
     /// <summary>What the agent working this target must do.</summary>
     public string? Instructions { get; set; }
+
+    /// <summary>
+    /// How the repository takes contributions, as its own documentation says: a branch in the repository itself, or a
+    /// branch in the developer's fork. Relay still pushes to a fork when the developer cannot push to the repository.
+    /// </summary>
+    public Contribution Contribution { get; set; } = Contribution.Branch;
+
+    /// <summary>
+    /// The file in the checkout that states <see cref="Contribution"/> (CONTRIBUTING.md, for example), or "none" when the
+    /// repository documents no contribution model. Relay checks the file exists, so the choice is grounded in the repository.
+    /// </summary>
+    public string? ContributionSource { get; set; }
+
+    /// <summary>False when the task asks for the branch only: Relay pushes and opens no pull request.</summary>
+    public bool PullRequest { get; set; } = true;
+
+    /// <summary>
+    /// Where the change may touch files: globs relative to the checkout (<c>sdk/advisor/**</c>, <c>eng/x.json</c>).
+    /// Verification fails when the change touches a file outside them (docs/DESIGN.md, "Change guards").
+    /// </summary>
+    public List<string> Paths { get; set; } = [];
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<Contribution>))]
+public enum Contribution
+{
+    /// <summary>A branch in the repository itself.</summary>
+    Branch,
+
+    /// <summary>A branch in the developer's fork, with the pull request opened against the repository.</summary>
+    Fork,
 }
 
 public sealed class Check

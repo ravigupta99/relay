@@ -47,7 +47,7 @@ agent:
     enghub: { command: enghub-mcp, args: [start], read_only: true }   # its read tools do not declare themselves read-only
 ```
 
-Only the agent that opens the pull request, after the checks and both reviews pass, may change a code host.
+Agents only read through these servers: no agent may change a code host or tracker. Relay itself pushes and opens or updates the draft pull request, after the checks and both reviews pass.
 
 ## What a run produces
 
@@ -55,7 +55,8 @@ Only the agent that opens the pull request, after the checks and both reviews pa
 <artifacts>/runs/<run id>/
   report.md   what happened: open questions, status, time, tokens, stages, targets and PR state, decisions, drafts, assumptions
   run.json    the full state; resume reads it, the report is rendered from it
-  brief.md    the task file plus what Relay fetched for it, as every agent sees it
+  brief.md    the task file plus what Relay and the intake agent fetched for it, as every agent sees it
+  sources/    the work items, issues and pull requests the task file links, fetched verbatim by Relay
   plan.md     the agent's plan
   logs/       agent transcripts and command output
 ```
@@ -68,7 +69,7 @@ intake → Understand (provision, plan, clarify) → [plan review gate] → Buil
 
 Each phase loops until its gate passes. Relay drafts a plan against the repositories first, then asks you what the plan leaves open (starting with whether it understood the task at all); your answers revise the plan, and the loop repeats until nothing material is open. After that it runs unattended. The two gates are independent read-only reviewers whose findings send the work back; they always run. An agent that finds the plan itself is wrong sends the run back to planning (at most twice; then you decide).
 
-Relay itself runs git, the checks, every push, and the watch on each pull request's CI. Agents do the rest: fetch the task's sources, clarify, plan, implement, review, fix, open the pull request, read CI failures and draft the status update. Agents decide small, reversible choices themselves and record them; irreversible, security or contract decisions come to you. See [docs/DESIGN.md](docs/DESIGN.md) for how and why, and [docs/BACKLOG.md](docs/BACKLOG.md) for what is next.
+Agents propose; code decides and acts. Agents do the work that needs judgment: understand the task and fetch what else it depends on, clarify, plan, implement, review and fix. Relay's own code does everything with a fixed procedure or a governance consequence: fetching the work items, issues and pull requests the task file links, checking the planner's proposal, git and the checks, the change guards (tests, planned paths, package-manager files, secrets), pushing (to your fork when the repository's documentation or your permissions call for it), opening or updating the draft pull request, watching CI and reading its failure logs, and the status update. Agents decide small, reversible choices themselves and record them; irreversible, security or contract decisions come to you. See [docs/DESIGN.md](docs/DESIGN.md) for how and why, and [docs/BACKLOG.md](docs/BACKLOG.md) for what is next.
 
 ## Build and test
 

@@ -17,7 +17,6 @@ internal sealed class RelayToolbox
     public const string ReviewVerdictName = "relay_review_verdict";
     public const string ProposeTargetsName = "relay_propose_targets";
     public const string ReportPlanProblemName = "relay_report_plan_problem";
-    public const string ReportPullRequestName = "relay_report_pull_request";
 
     public static string Shell => OperatingSystem.IsWindows() ? "PowerShell 7 (pwsh -NoProfile -Command <command>)" : "bash -lc <command>";
 
@@ -26,15 +25,15 @@ internal sealed class RelayToolbox
     private readonly List<string> _assumptions = [];
     private readonly List<TargetDefinition> _targets = [];
     private ReviewVerdict? _verdict;
+    private readonly List<string> _pipelines = [];
     private string? _planProblem;
-    private PullRequestReport? _pullRequest;
 
     public IReadOnlyList<Question> Questions { get { lock (_gate) { return [.. _questions]; } } }
     public IReadOnlyList<string> Assumptions { get { lock (_gate) { return [.. _assumptions]; } } }
     public IReadOnlyList<TargetDefinition> Targets { get { lock (_gate) { return [.. _targets]; } } }
     public ReviewVerdict? Verdict { get { lock (_gate) { return _verdict; } } }
+    public IReadOnlyList<string> Pipelines { get { lock (_gate) { return [.. _pipelines]; } } }
     public string? PlanProblem { get { lock (_gate) { return _planProblem; } } }
-    public PullRequestReport? PullRequest { get { lock (_gate) { return _pullRequest; } } }
 
     /// <summary>Adds an assumption that did not come through a tool (the SDK's own ask-the-user tool, answered unattended).</summary>
     public void AddAssumption(string text)
@@ -79,10 +78,14 @@ internal sealed class RelayToolbox
         if (tools.HasFlag(AgentTools.ProposeTargets))
         {
             result.Add(Define(ProposeTargets, ProposeTargetsName, terminal: false, $"""
-                Name the repositories (targets) this work needs. Relay clones each one, gives it its own branch, worktree
-                and agent, runs its checks, has it reviewed, and opens a draft pull request for people to review. Relay
-                runs each check command as-is with {Shell} in the target checkout, so write it for that shell. Prefer the
-                repository's own build and test commands; for criteria tests cannot cover, write a short deterministic check.
+                Name the repositories (targets) this work needs, and the pipelines people need to see when Relay finishes.
+                Relay clones each target, gives it its own branch, worktree and agent, runs its checks, has it reviewed,
+                pushes it and opens a draft pull request for people to review. Relay runs each check command as-is with
+                {Shell} in the target checkout, so write it for that shell. Prefer the repository's own build and test
+                commands; for criteria tests cannot cover, write a short deterministic check. Read how each repository
+                takes contributions (CONTRIBUTING, README, its agent guidance) and set contribution and
+                contributionSource from it. Relay checks every field before it clones and again against the checkout,
+                and gives you anything wrong to correct.
                 """));
         }
 
@@ -94,15 +97,6 @@ internal sealed class RelayToolbox
                 cannot work). Relay sends the run back to planning with your report, and the work is redone against the
                 revised plan. Do not use it for problems you can fix within the plan, or for decisions a human must make
                 (ask those). Give the evidence: files, lines, documentation, command output.
-                """));
-        }
-
-        if (tools.HasFlag(AgentTools.ReportPullRequest))
-        {
-            result.Add(Define(ReportPullRequest, ReportPullRequestName, terminal: true, """
-                Report the target's pull request, then end your turn: Updated once you opened it or commented on it, or
-                Merged or Closed when it was no longer open and you changed nothing. Relay records the URL and watches
-                the pull request's checks itself.
                 """));
         }
 
@@ -179,7 +173,10 @@ internal sealed class RelayToolbox
         return "Verdict recorded. End your turn now.";
     }
 
-    private string ProposeTargets([Description("The targets, dependencies before the targets that need them.")] ProposedTarget[] targets)
+    private string ProposeTargets(
+        [Description("The targets, dependencies before the targets that need them.")] ProposedTarget[] targets,
+        [Description("Links to the pipelines, beyond each pull request's own CI, whose latest run people need to see when Relay finishes "
+            + "(a release pipeline the work affects, for example); empty when there are none.")] string[]? pipelines = null)
     {
         var valid = (targets ?? []).Where(t => !string.IsNullOrWhiteSpace(t.Id) && !string.IsNullOrWhiteSpace(t.Repo)).ToList();
         if (valid.Count == 0)
@@ -202,7 +199,13 @@ internal sealed class RelayToolbox
                     Name = string.IsNullOrWhiteSpace(c.Name) ? "check" : c.Name, Command = c.Command, WorkingDirectory = c.WorkingDirectory,
                     TimeoutMinutes = c.TimeoutMinutes is > 0 ? c.TimeoutMinutes.Value : 30,
                 })],
+                Contribution = t.Contribution,
+                ContributionSource = t.ContributionSource?.Trim(),
+                PullRequest = t.PullRequest ?? true,
+                Paths = [.. (t.Paths ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p.Trim())],
             }));
+            _pipelines.Clear();
+            _pipelines.AddRange((pipelines ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).Select(p => p.Trim()));
         }
 
         return $"Recorded {valid.Count} target(s).";
@@ -221,19 +224,6 @@ internal sealed class RelayToolbox
         return "Reported. Relay will revise the plan. End your turn now.";
     }
 
-    private string ReportPullRequest(
-        [Description("The pull request's web URL.")] string url,
-        [Description("Updated, Merged or Closed.")] PullRequestStatus status)
-    {
-        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url.Trim(), UriKind.Absolute, out _))
-        {
-            throw new ArgumentException("Give the pull request's full web URL.");
-        }
-
-        lock (_gate) { _pullRequest = new PullRequestReport(url.Trim(), status); }
-        return "Reported. End your turn now.";
-    }
-
     internal sealed record AskedQuestion(
         [property: Description("The decision needed, as one question.")] string Question,
         [property: Description("What changes depending on the answer.")] string? Why,
@@ -249,10 +239,18 @@ internal sealed class RelayToolbox
     internal sealed record ProposedTarget(
         [property: Description("Short name, for example 'api' or 'net'.")] string Id,
         [property: Description("Clone URL.")] string Repo,
+        [property: Description("How the repository's own documentation says to contribute: Branch (a branch in the repository) "
+            + "or Fork (a branch in the developer's fork, pull request against the repository). Relay uses a fork anyway "
+            + "when the developer cannot push to the repository. Azure DevOps repositories take Branch only.")] Contribution Contribution,
+        [property: Description("Path in the checkout of the file that states the contribution model (for example CONTRIBUTING.md), "
+            + "or 'none' when the repository documents none.")] string ContributionSource,
+        [property: Description("Globs relative to the checkout for every file the change may touch (for example 'sdk/advisor/**'). "
+            + "Name a lockfile or package-manager config (package-lock.json, nuget.config, global.json) exactly when the plan changes it.")] string[] Paths,
+        [property: Description("Commands that must exit 0 in the checkout before the work can be published; at least one.")] ProposedCheck[] Checks,
         [property: Description("Branch to start from; the repository's default branch when omitted.")] string? BaseBranch = null,
         [property: Description("Target ids that must be done first.")] string[]? DependsOn = null,
-        [property: Description("Commands that must exit 0 in the checkout before the work can be published.")] ProposedCheck[]? Checks = null,
-        [property: Description("What the agent working this target must do.")] string? Instructions = null);
+        [property: Description("What the agent working this target must do.")] string? Instructions = null,
+        [property: Description("False when the task asks for the branch only, with no pull request; true when omitted.")] bool? PullRequest = null);
 
     internal sealed record ProposedCheck(
         [property: Description("Short name.")] string Name,

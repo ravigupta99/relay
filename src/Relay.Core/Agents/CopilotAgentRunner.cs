@@ -140,8 +140,8 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
                 Questions = toolbox.Questions,
                 Verdict = toolbox.Verdict,
                 ProposedTargets = toolbox.Targets,
+                ProposedPipelines = toolbox.Pipelines,
                 PlanProblem = toolbox.PlanProblem,
-                PullRequest = toolbox.PullRequest,
             };
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
@@ -183,17 +183,15 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
         {
             PermissionRequestShell shell when readOnly && (shell.HasWriteFileRedirection || shell.Commands.Any(c => !c.ReadOnly)) =>
                 PolicyDecision.Deny("read-only session: Relay allows only commands it can tell are read-only. Run one simple read command at a time (no cd, loops, redirection or chained commands), or use the view, grep and glob tools"),
-            PermissionRequestShell shell => _policy.EvaluateShell(shell.FullCommandText ?? "", request.ExternalWrites),
+            PermissionRequestShell shell => _policy.EvaluateShell(shell.FullCommandText ?? ""),
             PermissionRequestWrite when readOnly => PolicyDecision.Deny("read-only session: file edits are not allowed"),
             PermissionRequestWrite write when !IsInside(write.ResolvedPath ?? write.FileName, request) =>
                 PolicyDecision.Deny($"agents may only write inside their working folder ({request.WorkingDirectory}) and the run folder"),
-            // The runtime approves tools that declare themselves read-only without asking; the rest come here. Changing a code
-            // host or tracker (opening or commenting on a pull request, editing a work item) is the publish agent's job
-            // alone, after the checks and review passed. relay.yaml marks servers whose tools only read without saying so.
-            PermissionRequestMcp mcp when !mcp.ReadOnly && !request.ExternalWrites
-                && _settings.McpServers.GetValueOrDefault(mcp.ServerName ?? "") is not { ReadOnly: true } =>
-                PolicyDecision.Deny("this tool can change external state; only Relay's publish step does that, after the checks and review pass"),
-            PermissionRequestMcp mcp when !mcp.ReadOnly => PolicyEngine.EvaluateMcpWrite(mcp.ToolName ?? "", mcp.Args),
+            // The runtime approves tools that declare themselves read-only without asking; the rest come here. No agent
+            // changes a code host or tracker: Relay itself pushes, opens pull requests and comments (PublishStage).
+            // relay.yaml marks servers whose tools only read without saying so.
+            PermissionRequestMcp mcp when !mcp.ReadOnly && _settings.McpServers.GetValueOrDefault(mcp.ServerName ?? "") is not { ReadOnly: true } =>
+                PolicyDecision.Deny("this tool can change external state; agents only read code hosts and trackers, and Relay publishes after the checks and review pass"),
             _ => PolicyDecision.Allow,
         };
         if (decision.Allowed)

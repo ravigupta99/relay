@@ -1,21 +1,20 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Relay.Core.Process;
+using static Relay.Core.Connectors.Cli;
 
 namespace Relay.Core.Connectors;
 
 /// <summary>
-/// The code host of a target's repository, and the little Relay reads there itself instead of through an agent: which
-/// pull request of the repository a URL names, and the pull request's state and CI checks. Watching CI is a poll that
-/// runs every minute for as long as a pipeline takes; done in code it costs a CLI call and no tokens, and the host's own
-/// data (ADO policy types, GitHub check runs) tells CI checks from checks that wait on people, which a model only
-/// guesses. Everything else on a code host is done by agents through MCP servers and the az and gh CLIs. Reads only,
-/// with the developer's own az and gh sign-in.
+/// The code host of a target's repository: everything Relay itself does there, with the developer's own az and gh
+/// sign-in. Reads (this file): which pull request of the repository a URL names, and the pull request's state and CI
+/// checks. Watching CI is a poll that runs every minute for as long as a pipeline takes; done in code it costs a CLI
+/// call and no tokens, and the host's own data (ADO policy types, GitHub check runs) tells CI checks from checks that
+/// wait on people, which a model only guesses. Writes (CodeHost.Publish.cs): forking, and opening or commenting on the
+/// target's draft pull request. Agents only read code hosts (PolicyEngine).
 /// </summary>
 public abstract partial class CodeHost
 {
-    private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(3);
-
     /// <summary>The host of a clone URL, or null for a remote Relay opens no pull requests on (plain git).</summary>
     public static CodeHost? For(string repoUrl)
     {
@@ -38,21 +37,6 @@ public abstract partial class CodeHost
     /// <summary>The pull request's state and its checks on the latest commit. Throws when the host cannot be read.</summary>
     public abstract Task<PullRequestChecks> ReadAsync(CommandRunner commands, string pullRequestUrl, string workingDirectory,
         string logsDirectory, CancellationToken cancellationToken);
-
-    /// <summary>Runs a CLI that prints JSON and returns its standard output (hints and warnings go to standard error).</summary>
-    private static async Task<string> JsonAsync(CommandRunner commands, string tool, string[] args, string workingDirectory,
-        string log, CancellationToken cancellationToken)
-    {
-        var result = await commands.RunAsync(tool, args, workingDirectory, Timeout, log, cancellationToken: cancellationToken).ConfigureAwait(false);
-        return result.Succeeded
-            ? result.StandardOutput
-            : throw new InvalidOperationException($"{tool} {string.Join(' ', args.Take(3))} failed (exit {result.ExitCode}): {result.Output.Trim()}");
-    }
-
-    private static string? Text(JsonElement element, string property) =>
-        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var value) && value.ValueKind != JsonValueKind.Null
-            ? value.ToString()
-            : null;
 
     /// <summary>github.com/{owner}/{repo}, from https or ssh clone URLs and from pull request URLs and their sub-pages.</summary>
     [GeneratedRegex(@"github\.com[/:](?<owner>[^/]+)/(?<repo>[^/?#]+?)(\.git)?(/pull/(?<id>\d+))?([/?#].*)?$", RegexOptions.IgnoreCase)]
@@ -81,7 +65,7 @@ public abstract partial class CodeHost
     [GeneratedRegex(@"(?:ssh\.dev\.azure\.com|vs-ssh\.visualstudio\.com):v3/(?<org>[^/]+)/(?<project>[^/]+)/(?<repo>[^/]+?)/?$", RegexOptions.IgnoreCase)]
     private static partial Regex AzureSsh();
 
-    internal sealed class GitHub(string owner, string repo) : CodeHost
+    internal sealed partial class GitHub(string owner, string repo) : CodeHost
     {
         public override string? PullRequestUrl(string url) =>
             GitHubRepo().Match(url) is { Success: true } match && match.Groups["id"].Success
@@ -147,7 +131,7 @@ public abstract partial class CodeHost
         }
     }
 
-    internal sealed class AzureDevOps(string org, string project, string repo) : CodeHost
+    internal sealed partial class AzureDevOps(string org, string project, string repo) : CodeHost
     {
         private string OrgUrl => $"https://dev.azure.com/{org}";
 
@@ -163,11 +147,9 @@ public abstract partial class CodeHost
             string logsDirectory, CancellationToken cancellationToken)
         {
             var id = AzureDevOpsRepo(pullRequestUrl)?.PullRequestId ?? throw new InvalidOperationException($"Not an Azure DevOps pull request URL: {pullRequestUrl}");
-            // az is a batch script on Windows; CommandRunner runs .cmd files through cmd.exe.
-            var az = OperatingSystem.IsWindows() ? "az.cmd" : "az";
-            var pullRequest = await JsonAsync(commands, az, ["repos", "pr", "show", "--id", id, "--org", OrgUrl, "--output", "json"], workingDirectory,
+            var pullRequest = await JsonAsync(commands, Az, ["repos", "pr", "show", "--id", id, "--org", OrgUrl, "--output", "json"], workingDirectory,
                 Path.Combine(logsDirectory, "ado-pr-show.log"), cancellationToken).ConfigureAwait(false);
-            var policies = await JsonAsync(commands, az, ["repos", "pr", "policy", "list", "--id", id, "--org", OrgUrl, "--output", "json"], workingDirectory,
+            var policies = await JsonAsync(commands, Az, ["repos", "pr", "policy", "list", "--id", id, "--org", OrgUrl, "--output", "json"], workingDirectory,
                 Path.Combine(logsDirectory, "ado-pr-policies.log"), cancellationToken).ConfigureAwait(false);
             return Parse(pullRequest, policies, $"{OrgUrl}/{Uri.EscapeDataString(project)}");
         }

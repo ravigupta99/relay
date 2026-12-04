@@ -1,5 +1,4 @@
 using System.Text;
-using Relay.Core.Agents;
 using Relay.Core.Connectors;
 using Relay.Core.Engine;
 using Relay.Core.Runs;
@@ -7,10 +6,13 @@ using Relay.Core.Runs;
 namespace Relay.Core.Stages;
 
 /// <summary>
-/// Pushes verified, reviewed work, then has an agent open the draft PR or comment on the one already open. Relay pushes
-/// itself with git (policy-checked, fast-forward only); the agent is the only one that may change a code host, through
-/// its MCP server or the az and gh CLIs. Each push and PR update is recorded by target and commit, so a resumed run
-/// never repeats one. A remote that is neither GitHub nor Azure DevOps gets the push only.
+/// Pushes verified, reviewed work and opens its draft pull request, or comments on the one already open. All of it is
+/// Relay's own code, no agent: where the branch goes, that the pull request is a draft and which pull request gets the
+/// update are governance decisions, and the steps are the same every time. The planner proposes how each repository
+/// takes contributions (a branch, or a fork, from the repository's own documentation, which Relay checked exists); code
+/// decides from that and from facts: a developer who cannot push to the repository pushes to their fork. Each push and
+/// pull request update is recorded by target and commit, so a resumed run never repeats one. A remote that is neither
+/// GitHub nor Azure DevOps gets the push only.
 /// </summary>
 public sealed class PublishStage : IStage
 {
@@ -60,77 +62,97 @@ public sealed class PublishStage : IStage
             throw new InvalidOperationException($"{target.Id}: {decision.Reason}");
         }
 
+        var host = CodeHost.For(target.Repo);
+        var fork = host is null ? null : await ForkIfNeededAsync(context, host, target, cancellationToken).ConfigureAwait(false);
+        var remote = "origin";
+        if (fork is not null)
+        {
+            remote = "fork";
+            await git.EnsureRemoteAsync(record.Source!, remote, fork.CloneUrl, target.Id).ConfigureAwait(false);
+        }
+
         var pushKey = $"push:{target.Id}:{head}";
         if (!context.AlreadyWritten(pushKey))
         {
-            if (!await git.RemoteIsAncestorAsync(record.Checkout!, branch, head, target.Id).ConfigureAwait(false))
+            if (!await git.RemoteIsAncestorAsync(record.Checkout!, remote, branch, head, target.Id).ConfigureAwait(false))
             {
-                throw new InvalidOperationException($"{target.Id}: remote branch '{branch}' has commits Relay does not have; refusing to overwrite them.");
+                throw new InvalidOperationException($"{target.Id}: branch '{branch}' on {remote} has commits Relay does not have; refusing to overwrite them.");
             }
 
-            var push = await git.GitAsync(record.Checkout!, $"git-push-{target.Id}", TimeSpan.FromMinutes(15), "push", "origin", $"{head}:refs/heads/{branch}").ConfigureAwait(false);
+            var push = await git.GitAsync(record.Checkout!, $"git-push-{target.Id}", TimeSpan.FromMinutes(15), "push", remote, $"{head}:refs/heads/{branch}").ConfigureAwait(false);
             GitOps.EnsureOk(push, "git push");
-            context.RecordWrite(pushKey, $"pushed {target.Id} {branch}@{head[..8]}");
+            context.RecordWrite(pushKey, $"pushed {target.Id} {(fork is null ? "" : fork.Owner + ":")}{branch}@{head[..8]}");
         }
 
         var prKey = $"pr:{target.Id}:{head}";
-        var host = CodeHost.For(target.Repo);
-        if (host is null || context.AlreadyWritten(prKey))
+        if (host is null || !target.PullRequest || context.AlreadyWritten(prKey))
         {
             return;
         }
 
-        var summary = await SummaryAsync(context, target, record, cancellationToken).ConfigureAwait(false);
-        var transcript = Path.Combine(context.LogsDirectory, $"agent-publish-{target.Id}.log");
-        var result = await context.Agent.RunAsync(new AgentRequest
+        var text = await SummaryAsync(context, target, record, cancellationToken).ConfigureAwait(false);
+        var logs = context.LogsDirectory;
+        var existing = await host.FindPullRequestAsync(context.Commands, fork?.Owner, branch, context.TempDirectory, logs, cancellationToken).ConfigureAwait(false);
+        switch (existing?.Outcome)
         {
-            Label = $"publish:{target.Id}",
-            Prompt = Prompts.Publish(context, target, record, summary),
-            WorkingDirectory = context.RunDirectory,
-            Tools = AgentTools.RecordAssumption | AgentTools.ReportPullRequest,
-            ExternalWrites = true,
-            Timeout = context.AgentTimeout,
-            TranscriptFile = transcript,
-        }, cancellationToken).ConfigureAwait(false);
-        context.RecordAgent(result, target.Id);
-
-        // The URL is recorded, then read for CI and shown to people, so it must be this target's pull request: an agent
-        // that reports another repository's would otherwise have Relay watch and report the wrong one.
-        var url = result.PullRequest is { } reported ? host.PullRequestUrl(reported.Url) : null;
-        if (result.PullRequest is not null && url is null)
-        {
-            throw new InvalidOperationException($"{target.Id}: the publish agent reported {result.PullRequest.Url}, which is not a pull request of {target.Repo}.");
+            case PullRequestOutcome.Open:
+                await host.CommentAsync(context.Commands, existing.Url, text, context.TempDirectory, logs, cancellationToken).ConfigureAwait(false);
+                record.PullRequest = existing.Url;
+                context.RecordWrite(prKey, $"{target.Id}: commented on {existing.Url}");
+                break;
+            case PullRequestOutcome.Merged or PullRequestOutcome.Closed:
+                // The rework is pushed to its branch, but no pull request shows it; whether it becomes a new one is for people.
+                throw new InvalidOperationException($"{target.Id}: pull request {existing.Url} is {existing.Outcome.ToString().ToLowerInvariant()}, "
+                    + $"so the rework on {branch} is in no open pull request. Open one from that branch, or start a new task file for it.");
+            default:
+                var baseBranch = target.BaseBranch ?? await git.DefaultBranchAsync(record.Source!, target.Id).ConfigureAwait(false);
+                var draft = new PullRequestDraft($"[Relay] {target.Id}: {context.State.Title}", text, fork?.Owner, branch, baseBranch, WorkItems(context));
+                record.PullRequest = await host.OpenDraftPullRequestAsync(context.Commands, draft, context.TempDirectory, logs, cancellationToken).ConfigureAwait(false);
+                context.RecordWrite(prKey, $"{target.Id}: opened draft {record.PullRequest}");
+                break;
         }
-
-        if (result.PullRequest?.Status is PullRequestStatus.Merged or PullRequestStatus.Closed)
-        {
-            // The rework is pushed to its branch, but no pull request shows it; whether it becomes a new one is for people.
-            throw new InvalidOperationException($"{target.Id}: pull request {record.PullRequest} is {result.PullRequest.Status.ToString().ToLowerInvariant()}, "
-                + $"so the rework on {record.Branch} is in no open pull request. Open one from that branch, or start a new task file for it.");
-        }
-
-        if (result.PullRequest?.Status != PullRequestStatus.Updated)
-        {
-            throw new InvalidOperationException($"{target.Id}: the publish agent did not report an opened or updated pull request ({result.Error ?? "see " + transcript}).");
-        }
-
-        record.PullRequest = url;
-        context.RecordWrite(prKey, $"{target.Id} PR {record.PullRequest} updated");
     }
 
-    /// <summary>PR text: the implementing agent's own summary plus what verified it.</summary>
+    /// <summary>
+    /// The fork to push to, or null to push to the repository itself. A fork when the repository's documentation asks for
+    /// one (the planner's proposal) or when the developer cannot push to the repository: a fact the host reports, never a
+    /// judgment.
+    /// </summary>
+    private static async Task<Fork?> ForkIfNeededAsync(StageContext context, CodeHost host, TargetDefinition target, CancellationToken cancellationToken)
+    {
+        var fork = target.Contribution == Contribution.Fork;
+        if (!fork && !await host.CanPushAsync(context.Commands, context.TempDirectory, context.LogsDirectory, cancellationToken).ConfigureAwait(false))
+        {
+            context.Log($"[publish] {target.Id}: you cannot push to {target.Repo}, so Relay pushes to your fork");
+            fork = true;
+        }
+
+        return fork ? await host.ForkAsync(context.Commands, context.TempDirectory, context.LogsDirectory, cancellationToken).ConfigureAwait(false) : null;
+    }
+
+    /// <summary>The Azure DevOps work items the task file links; each host links the ones it can.</summary>
+    private static List<WorkItemRef> WorkItems(StageContext context) =>
+        [.. context.State.WorkItems.Select(Links.WorkItem).OfType<WorkItemRef>()];
+
+    /// <summary>PR text: the implementing agent's own summary, what verified it, and the work items it implements.</summary>
     private static async Task<string> SummaryAsync(StageContext context, TargetDefinition target, TargetRecord record, CancellationToken cancellationToken)
     {
         var transcript = Path.Combine(context.LogsDirectory, $"agent-implement-{target.Id}.log");
         var agentSummary = File.Exists(transcript)
             ? (await File.ReadAllTextAsync(transcript, cancellationToken).ConfigureAwait(false)).Split("--- final ---").Last().Trim()
             : "";
-        return new StringBuilder()
+        var text = new StringBuilder()
             .AppendLine($"### Relay update for `{target.Id}`")
             .AppendLine()
             .AppendLine($"Commit `{record.HeadCommit}` on `{record.Branch}`. Checks passed: {string.Join(", ", target.Checks.Select(c => c.Name))}."
                 + (record.Steps.GetValueOrDefault("review") == StepStatus.Succeeded ? " Independent review passed." : ""))
-            .AppendLine()
+            .AppendLine();
+        if (context.State.WorkItems.Count > 0)
+        {
+            text.AppendLine("Work items: " + string.Join(", ", context.State.WorkItems)).AppendLine();
+        }
+
+        return text
             .AppendLine(agentSummary)
             .AppendLine()
             .AppendLine("_Prepared by Relay. A human reviews and merges._")

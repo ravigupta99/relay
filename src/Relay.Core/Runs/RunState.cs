@@ -22,6 +22,18 @@ public sealed class RunState
     /// references. Every agent gets it.
     /// </summary>
     public string? Brief { get; set; }
+
+    /// <summary>What Relay fetched itself for the brief (work items, issues, pull requests the task file links), with hashes.</summary>
+    public List<SourceRecord> Sources { get; set; } = [];
+
+    /// <summary>Hash of the task file and every fetched source the accepted brief was made from; intake reruns its agent when it changes.</summary>
+    public string? IntakeHash { get; set; }
+
+    /// <summary>Azure DevOps work item links in the task file; Relay links the pull requests it opens to them.</summary>
+    public List<string> WorkItems { get; set; } = [];
+
+    /// <summary>Pipelines the planner named for the status update; it also reports those the task file links.</summary>
+    public List<string> Pipelines { get; set; } = [];
     public RunStatus Status { get; set; } = RunStatus.Running;
     public string? Message { get; set; }
     public DateTimeOffset StartedAt { get; set; }
@@ -220,6 +232,19 @@ public sealed class HumanTouch
     public string Kind { get; set; } = "";
     public string Detail { get; set; } = "";
     public double Minutes { get; set; }
+}
+
+/// <summary>A link from the task file that Relay fetched itself.</summary>
+public sealed class SourceRecord
+{
+    public string Url { get; set; } = "";
+
+    /// <summary>The fetched content, relative to the run folder (sources/...); null when the fetch failed.</summary>
+    public string? File { get; set; }
+    public string? Hash { get; set; }
+
+    /// <summary>Why the fetch failed; the intake agent tries the link another way.</summary>
+    public string? Error { get; set; }
 }
 
 public sealed class WriteRecord

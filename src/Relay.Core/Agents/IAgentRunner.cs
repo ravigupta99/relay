@@ -25,9 +25,6 @@ public enum AgentTools
 
     /// <summary>relay_report_plan_problem: the plan itself is wrong; ends the agent's turn and sends the run back to planning.</summary>
     ReportPlanProblem = 16,
-
-    /// <summary>relay_report_pull_request: the PR the publish agent opened or updated; ends the agent's turn.</summary>
-    ReportPullRequest = 32,
 }
 
 public sealed class AgentRequest
@@ -55,12 +52,6 @@ public sealed class AgentRequest
     /// <summary>The agent may read and run read-only commands but not edit files (used by the reviewer).</summary>
     public bool ReadOnly { get; init; }
 
-    /// <summary>
-    /// The agent may change code hosts and trackers: MCP tools that are not read-only, and the commands in
-    /// policies.external_write_commands. Only the publish agent, which runs after the checks and review passed.
-    /// </summary>
-    public bool ExternalWrites { get; init; }
-
     /// <summary>Where the agent's transcript (messages and tool calls) is written.</summary>
     public string? TranscriptFile { get; init; }
 }
@@ -85,27 +76,12 @@ public sealed record AgentResult
     /// <summary>Targets proposed by the planner (relay_propose_targets).</summary>
     public IReadOnlyList<TargetDefinition> ProposedTargets { get; init; } = [];
 
+    /// <summary>Pipelines the planner wants reported when the run finishes (relay_propose_targets).</summary>
+    public IReadOnlyList<string> ProposedPipelines { get; init; } = [];
+
     /// <summary>Why the plan is wrong, with the evidence (relay_report_plan_problem); null when the agent reported none.</summary>
     public string? PlanProblem { get; init; }
-
-    /// <summary>The PR the publish agent opened or updated (relay_report_pull_request); null when it reported none.</summary>
-    public PullRequestReport? PullRequest { get; init; }
     public string? Error { get; init; }
-}
-
-/// <summary>What the publish agent reports about a target's pull request.</summary>
-public sealed record PullRequestReport(string Url, PullRequestStatus Status);
-
-public enum PullRequestStatus
-{
-    /// <summary>The agent opened the PR, or commented on the one already open.</summary>
-    Updated,
-
-    /// <summary>People merged the PR before this update, so the agent changed nothing.</summary>
-    Merged,
-
-    /// <summary>The PR was closed or abandoned before this update, so the agent changed nothing.</summary>
-    Closed,
 }
 
 public sealed class ReviewVerdict

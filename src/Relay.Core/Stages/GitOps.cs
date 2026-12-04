@@ -101,20 +101,36 @@ public sealed class GitOps
         return true;
     }
 
-    /// <summary>True when the remote branch is missing or already contained in <paramref name="commit"/> (a safe fast-forward push).</summary>
-    public async Task<bool> RemoteIsAncestorAsync(string path, string branch, string commit, string targetId)
+    /// <summary>
+    /// True when <paramref name="branch"/> is missing on <paramref name="remote"/> or already contained in
+    /// <paramref name="commit"/> (a safe fast-forward push).
+    /// </summary>
+    public async Task<bool> RemoteIsAncestorAsync(string path, string remote, string branch, string commit, string targetId)
     {
-        await GitAsync(path, $"git-fetch-branch-{targetId}", Long, "fetch", "origin", branch).ConfigureAwait(false);
-        var remote = await GitAsync(path, $"git-remotehead-{targetId}", null, "rev-parse", "--verify", "--quiet", "origin/" + branch).ConfigureAwait(false);
-        if (!remote.Succeeded)
+        await GitAsync(path, $"git-fetch-branch-{targetId}", Long, "fetch", remote, branch).ConfigureAwait(false);
+        var head = await GitAsync(path, $"git-remotehead-{targetId}", null, "rev-parse", "--verify", "--quiet", $"{remote}/{branch}").ConfigureAwait(false);
+        if (!head.Succeeded)
         {
             return true;
         }
 
-        return (await GitAsync(path, $"git-ancestor-{targetId}", null, "merge-base", "--is-ancestor", "origin/" + branch, commit).ConfigureAwait(false)).Succeeded;
+        return (await GitAsync(path, $"git-ancestor-{targetId}", null, "merge-base", "--is-ancestor", $"{remote}/{branch}", commit).ConfigureAwait(false)).Succeeded;
     }
 
-    private async Task<string> DefaultBranchAsync(string path, string targetId)
+    /// <summary>Adds the remote <paramref name="name"/> to the shared clone, or points it at <paramref name="url"/> when it differs.</summary>
+    public async Task EnsureRemoteAsync(string source, string name, string url, string targetId)
+    {
+        var current = await GitAsync(source, $"git-remote-{name}-{targetId}", null, "remote", "get-url", name).ConfigureAwait(false);
+        if (current.Succeeded && SameRepo(current.Output.Trim(), url))
+        {
+            return;
+        }
+
+        EnsureOk(await GitAsync(source, $"git-remote-set-{name}-{targetId}", null, current.Succeeded ? ["remote", "set-url", name, url] : ["remote", "add", name, url]).ConfigureAwait(false),
+            $"git remote {name}");
+    }
+
+    public async Task<string> DefaultBranchAsync(string path, string targetId)
     {
         var head = await GitAsync(path, $"git-defaultbranch-{targetId}", null, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").ConfigureAwait(false);
         return head.Succeeded ? head.Output.Trim().Replace("origin/", "", StringComparison.Ordinal) : "main";
@@ -122,7 +138,7 @@ public sealed class GitOps
 
     /// <summary>
     /// The run's own commits between two commits: first-parent, without merges. A merge (for example of main into the
-    /// work branch) brings in upstream code that is not part of the change, so the reviewer and the test guard skip it.
+    /// work branch) brings in upstream code that is not part of the change, so the reviewer and the change guards skip it.
     /// </summary>
     private static readonly string[] OwnCommits = ["--first-parent", "--no-merges"];
 
@@ -134,10 +150,10 @@ public sealed class GitOps
         return log.StandardOutput.Trim();
     }
 
-    /// <summary>Files the run's own commits touch (forward slashes).</summary>
+    /// <summary>Files the run's own commits touch, both paths of a rename (forward slashes).</summary>
     private async Task<HashSet<string>> OwnFilesAsync(string path, string from, string to, string targetId)
     {
-        var log = await GitAsync(path, $"git-ownfiles-{targetId}", null, ["log", .. OwnCommits, "--name-only", "--format=", $"{from}..{to}"]).ConfigureAwait(false);
+        var log = await GitAsync(path, $"git-ownfiles-{targetId}", null, ["log", .. OwnCommits, "--name-only", "--no-renames", "--format=", $"{from}..{to}"]).ConfigureAwait(false);
         EnsureOk(log, "git log");
         return log.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToHashSet(StringComparer.Ordinal);
     }
@@ -179,6 +195,18 @@ public sealed class GitOps
         EnsureOk(diff, "git diff");
         return diff.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(own.Contains).ToList();
     }
+    /// <summary>
+    /// Files the change adds, modifies or deletes (net, between two commits) that the run's own commits touched; a
+    /// rename counts as both paths (forward slashes).
+    /// </summary>
+    public async Task<IReadOnlyList<string>> ChangedOwnFilesAsync(string path, string from, string to, string targetId)
+    {
+        var own = await OwnFilesAsync(path, from, to, targetId).ConfigureAwait(false);
+        var diff = await GitAsync(path, $"git-changed-{targetId}", null, "diff", "--name-only", "--no-renames", $"{from}..{to}").ConfigureAwait(false);
+        EnsureOk(diff, "git diff");
+        return diff.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(own.Contains).ToList();
+    }
+
     /// <summary>Puts the checkout back to <paramref name="commit"/>, dropping uncommitted and untracked (not ignored) files.</summary>
     public async Task ResetToAsync(string path, string commit, string targetId)
     {

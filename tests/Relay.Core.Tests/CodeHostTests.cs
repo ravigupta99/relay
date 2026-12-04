@@ -30,6 +30,31 @@ public sealed class CodeHostTests
     }
 
     [TestMethod]
+    public void Links_RelayFollowsItself_AreRecognizedByShape_OnEitherAzureDevOpsHostName()
+    {
+        var links = Links.InText("See [the item](https://dev.azure.com/msazure/One/_workitems/edit/40868157), "
+            + "https://msazure.visualstudio.com/One/_workitems/edit/12/. And https://github.com/Azure/azure-sdk-for-net/issues/9.");
+        CollectionAssert.AreEqual(new[]
+        {
+            "https://dev.azure.com/msazure/One/_workitems/edit/40868157",
+            "https://msazure.visualstudio.com/One/_workitems/edit/12/",
+            "https://github.com/Azure/azure-sdk-for-net/issues/9",
+        }, links.ToList(), "markdown brackets and trailing punctuation are not part of a link");
+        Assert.AreEqual(new WorkItemRef("msazure", "40868157"), Links.WorkItem(links[0]));
+        Assert.AreEqual(new WorkItemRef("msazure", "12"), Links.WorkItem(links[1]));
+        Assert.IsNull(Links.WorkItem(links[2]));
+        Assert.AreEqual(new GitHubItem("Azure", "azure-sdk-for-net", false, "9"), Links.GitHubIssueOrPullRequest(links[2]));
+
+        Assert.AreEqual(new Pipeline("https://dev.azure.com/contoso/Orders%20Team/_build?definitionId=42", false, "contoso", "Orders Team", "42"),
+            Links.Pipeline("https://dev.azure.com/contoso/Orders%20Team/_build?definitionId=42"));
+        Assert.AreEqual("release.yml", Links.Pipeline("https://github.com/o/r/actions/workflows/release.yml")?.Id);
+        Assert.IsNull(Links.Pipeline("https://dev.azure.com/azure-sdk/public/_build/results?buildId=7"), "a single run is not a pipeline");
+        Assert.AreEqual(new AzureBuildRef("azure-sdk", "public", "7"), Links.AzureBuildRun("https://dev.azure.com/azure-sdk/public/_build/results?buildId=7&view=logs"),
+            "a GitHub check can link a run in Azure Pipelines");
+        Assert.AreEqual(new GitHubRunRef("o/r", "5", "6"), Links.GitHubRun("https://github.com/o/r/actions/runs/5/job/6"));
+    }
+
+    [TestMethod]
     public void GitHubChecks_AreAllCi_ExceptRunsWaitingForSomeoneToApproveThem()
     {
         var checks = CodeHost.GitHub.Parse("""

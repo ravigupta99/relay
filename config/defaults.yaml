@@ -4,43 +4,39 @@
 # Only clarify, publish, ci and wrapup can be disabled, for example in relay.yaml:   stages: { clarify: { enabled: false } }
 # Every other step, including both gates (plan_review and review), always runs: later steps depend on it.
 stages:
-  intake: {}         # agent: reads the task file, fetches what it references into brief.md; again on every 'relay run'
+  intake: {}         # Relay fetches the work items, issues and PRs the task file links, an agent the rest, into brief.md; again on every 'relay run'
   # Understand: loops until nothing material is open
   provision: {}      # git: clone and branch each target, so the planner and clarifier read the repositories and their guidance
-  plan: {}           # agent: researches standards, writes plan.md and chooses the repositories (targets), then reads their clones
+  plan: {}           # agent: researches standards, writes plan.md and proposes the targets; Relay checks them, clones them, the agent reads the clones
   clarify:           # agent: grills you over the task and the draft plan; confirms its understanding first; answers revise the plan
     with: { max_rounds: "10" }
   plan_review:       # gate: an independent read-only critic; blocking findings send the plan back
     with: { review_cycles: "1" }
   # Build, per target
   implement: {}      # agents: one per target, in parallel, inside its checkout
-  verify:            # run each target's checks and the test guard; bounded fix loop
+  verify:            # run each target's checks and the change guards (tests, paths, package-manager files, secrets); bounded fix loop
     with: { fix_cycles: "2" }
   review:            # gate: the rubber duck, a separate read-only reviewer; blocking findings send the target back to Build
     with: { review_cycles: "1" }
   # Ship
-  publish: {}        # Relay pushes; an agent opens the draft PR (or comments on it), linking the task's work items; people review and merge
-  ci:                # Relay reads the PR's CI checks every poll_seconds; a failure's logs are read by an agent, fixed, verified and reviewed before Relay pushes
+  publish: {}        # Relay pushes (to your fork when the repository's docs or your permissions say so) and opens the draft PR or comments on it; people review and merge
+  ci:                # Relay reads the PR's CI checks every poll_seconds and a failure's logs; an agent fixes, Relay verifies, reviews and pushes
     with: { poll_seconds: "60", wait_minutes: "120", no_checks_minutes: "10" }
-  wrapup: {}         # agent: stakeholder update (PRs and the pipelines the brief and plan name), drafted into the report
+  wrapup: {}         # Relay drafts the stakeholder update (PRs and the latest runs of the pipelines the task and plan name) into the report
 policies:
   outbound_messages: DraftOnly   # DraftOnly: messages for people are drafted into the report; Off: none are written
   push_allow: ["relay/*"]
   # Regexes for shell commands agents may never run. A list in relay.yaml replaces this one, so copy it when adding.
+  # Relay also denies, whatever this list says: pushing, any change to a code host or tracker, and messaging people.
   denied_commands:
     - '\brm\s+-rf\s+/'
     - '\baz\s+(group|resource)\s+delete\b'
     - '\bgit\s+reset\s+--hard\s+origin\b'
-  # Shell commands that change code hosts or trackers. Only the publish agent may run them, after the checks and review
-  # pass; every other agent only reads (the same rule applies to MCP tools that are not read-only). Approving, voting,
-  # merging, auto-completing and taking a PR out of draft are denied to every agent by a rule built into Relay.
-  external_write_commands:
-    - '\bgh\s+(pr|issue)\s+(create|new|comment|edit|review|close|reopen|ready|lock|unlock|delete|transfer|pin)\b'
-    - '\bgh\s+api\b.*\s(-X|--method)\s*(POST|PATCH|PUT|DELETE)\b'
-    - '\bgh\s+api\b.*\s(-f|-F|--field|--raw-field|--input)\s'
-    - '\baz\s+repos\s+pr\s+(create|update|set-vote|reviewer\s+add|work-item\s+add|policy\s+queue)\b'
-    - '\baz\s+boards\s+work-item\s+(create|update|delete|relation\s+add)\b'
-    - '\baz\s+devops\s+invoke\b.*--http-method\s+(POST|PATCH|PUT|DELETE)\b'
+  # Package-manager files (lockfiles, feed and SDK configuration): a change to one fails verification unless the
+  # target's planned paths name the file exactly. Regexes on changed file paths.
+  protected_files:
+    - '(?i)(^|/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|packages\.lock\.json|poetry\.lock|pipfile\.lock|uv\.lock|cargo\.lock|go\.sum|gemfile\.lock|composer\.lock)$'
+    - '(?i)(^|/)(\.npmrc|\.yarnrc(\.yml)?|\.pnpmfile\.cjs|nuget\.config|pip\.conf|pip\.ini|global\.json|directory\.packages\.props)$'
   # A change that disables, skips or deletes tests fails verification like a failing check, so an agent cannot make
   # checks pass by turning tests off. Patterns are regexes on added diff lines and on deleted file paths.
   test_guard:

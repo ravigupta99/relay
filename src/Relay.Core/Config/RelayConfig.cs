@@ -49,15 +49,17 @@ public sealed class Policies
     /// <summary>Branch globs Relay may push to. Agents never push; only Relay does, after the checks and review pass.</summary>
     public List<string> PushAllow { get; set; } = [];
 
-    /// <summary>Regex patterns for shell commands agents may never run.</summary>
+    /// <summary>
+    /// Regex patterns for shell commands agents may never run, on top of the rules built into Relay (agents never push,
+    /// change a code host or tracker, or message people).
+    /// </summary>
     public List<string> DeniedCommands { get; set; } = [];
 
     /// <summary>
-    /// Regex patterns for shell commands that change code hosts or trackers (open or comment on a PR, edit a work item).
-    /// Only the publish agent may run them, after the checks and review passed; for every other agent they are denied,
-    /// like MCP tools that do not declare themselves read-only.
+    /// Regexes for paths of package-manager files (lockfiles, feed and SDK configuration). A change to one fails
+    /// verification unless the target's planned paths name that file exactly.
     /// </summary>
-    public List<string> ExternalWriteCommands { get; set; } = [];
+    public List<string> ProtectedFiles { get; set; } = [];
 
     /// <summary>Changes that disable or delete tests fail verification like a failing check.</summary>
     public TestGuard TestGuard { get; set; } = new();
@@ -104,7 +106,7 @@ public sealed class AgentSettings
 
     /// <summary>
     /// MCP servers every agent session gets, keyed by name, for reading work items, pull requests, pipelines and
-    /// documentation (and, for the publish agent only, opening pull requests).
+    /// documentation. Agents only read: tools that may change external state are denied.
     /// </summary>
     public Dictionary<string, McpServer> McpServers { get; set; } = [];
 }
@@ -117,8 +119,8 @@ public sealed class McpServer
     public string? Url { get; set; }
 
     /// <summary>
-    /// Every tool of this server only reads, so every agent may call it. Set it for servers whose tools do not declare
-    /// themselves read-only (for example Engineering Hub); otherwise only the publish agent may call those tools.
+    /// Every tool of this server only reads, so agents may call it. Set it for servers whose tools do not declare
+    /// themselves read-only (for example Engineering Hub); otherwise agents may call only the tools that do.
     /// </summary>
     public bool ReadOnly { get; set; }
 }

@@ -1,4 +1,5 @@
-using Relay.Core.Agents;
+using System.Text;
+using System.Text.Json;
 using Relay.Core.Connectors;
 using Relay.Core.Engine;
 using Relay.Core.Runs;
@@ -8,8 +9,8 @@ namespace Relay.Core.Stages;
 /// <summary>
 /// Keeps PRs green. Relay reads each published PR's CI checks itself (<see cref="CodeHost"/>) every 'poll_seconds'
 /// until none is pending; checks that wait on people (reviewers, compliance) are reported, not waited for. Only when CI
-/// fails does an agent run: it gathers the failed steps and logs, a fix agent acts on them, and the fix passes the checks
-/// and the code review gate before Relay pushes it, up to max_ci_cycles.
+/// fails does an agent run: Relay reads the failed steps and their logs itself (<see cref="Pipelines"/>), a fix agent
+/// acts on them, and the fix passes the checks and the code review gate before Relay pushes it, up to max_ci_cycles.
 /// </summary>
 public sealed class CiStage : IStage
 {
@@ -69,7 +70,7 @@ public sealed class CiStage : IStage
                     }
 
                     context.Log($"[ci] {target.Id}: {checks.Failed.Count} failing check(s), fix cycle {cycle + 1}/{maxCycles}");
-                    var details = await FailureDetailsAsync(context, target, record, checks.Failed, cancellationToken).ConfigureAwait(false);
+                    var details = await FailureDetailsAsync(context, target, record, checks.Failed, cycle + 1, cancellationToken).ConfigureAwait(false);
                     if (!await VerifyStage.FixAsync(context, git, target, record, $"ci-fix-{cycle + 1}", details, cancellationToken).ConfigureAwait(false))
                     {
                         return false;
@@ -115,7 +116,7 @@ public sealed class CiStage : IStage
                     return checks;
                 }
             }
-            catch (InvalidOperationException ex)
+            catch (Exception ex) when (ex is InvalidOperationException or JsonException or IOException)
             {
                 context.Log($"[ci] {record.Id}: could not read the PR, will retry: {ex.Message}");
             }
@@ -130,28 +131,34 @@ public sealed class CiStage : IStage
     }
 
     /// <summary>
-    /// What a fix agent needs to know about the failures: each failed check with its link, then what the CI agent found
-    /// behind them (failed steps, error messages, log tails). Reading a failure needs judgment across hosts and log
-    /// formats, so this one step is an agent; it runs once per failure, never per poll.
+    /// What a fix agent needs to know about the failures: each failed check with its link, and what Relay read behind it
+    /// (failed steps, errors, the end of their logs, and the full logs saved under logs/). A check Relay cannot read (a
+    /// third-party app, a host it cannot reach) is listed with its link, which the fix agent can read itself.
     /// </summary>
     private static async Task<string> FailureDetailsAsync(StageContext context, TargetDefinition target, TargetRecord record,
-        IReadOnlyList<CheckResult> failed, CancellationToken cancellationToken)
+        IReadOnlyList<CheckResult> failed, int cycle, CancellationToken cancellationToken)
     {
-        var list = string.Join("\n", failed.Select(c => $"- {c.Name}: {c.Link ?? "(no link)"}"));
-        var result = await context.Agent.RunAsync(new AgentRequest
+        var text = new StringBuilder($"These pull request checks failed on {record.PullRequest} (commit {record.HeadCommit}):\n");
+        foreach (var (check, n) in failed.Select((c, i) => (c, i + 1)))
         {
-            Label = $"ci:{target.Id}",
-            Prompt = Prompts.CiFailure(context, target, record, list),
-            WorkingDirectory = context.RunDirectory,
-            Tools = AgentTools.None,
-            Timeout = context.AgentTimeout,
-            TranscriptFile = Path.Combine(context.LogsDirectory, $"agent-ci-{target.Id}.log"),
-        }, cancellationToken).ConfigureAwait(false);
-        context.RecordAgent(result, target.Id);
+            text.AppendLine().AppendLine($"## {check.Name}: {check.Link ?? "(no link)"}");
+            if (check.Link is null)
+            {
+                continue;
+            }
 
-        // Without the agent's findings the fix agent still gets the failed checks and can read them itself.
-        var findings = result.Completed && !string.IsNullOrWhiteSpace(result.FinalMessage) ? "\n\n" + result.FinalMessage.Trim() : "";
-        return $"These pull request checks failed on {record.PullRequest}:\n{list}{findings}";
+            try
+            {
+                var stem = Path.Combine(context.LogsDirectory, $"ci-{target.Id}-{cycle}-{n}");
+                text.AppendLine(await Pipelines.FailureAsync(context.Commands, check.Link, context.TempDirectory, stem, cancellationToken).ConfigureAwait(false));
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or JsonException or IOException)
+            {
+                text.AppendLine($"Relay could not read this run ({Prompts.FirstLine(ex.Message)}); read it from the link.");
+            }
+        }
+
+        return text.ToString();
     }
 
     /// <summary>A CI fix gets the same scrutiny as the original change before it is pushed: the checks, then the code review gate.</summary>

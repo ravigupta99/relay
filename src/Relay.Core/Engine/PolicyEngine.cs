@@ -1,4 +1,3 @@
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using Relay.Core.Config;
 
@@ -11,18 +10,17 @@ public sealed record PolicyDecision(bool Allowed, string Reason)
 }
 
 /// <summary>
-/// The safety rules Relay enforces itself, independent of what agents are told. Shell commands are checked
-/// through the Copilot permission handler; pushes are checked before Relay makes them.
+/// The safety rules Relay enforces itself, independent of what agents are told. Shell commands are checked through the
+/// Copilot permission handler; pushes are checked before Relay makes them. Agents only read code hosts and trackers:
+/// pushing, opening and commenting on pull requests, and every other change there is Relay's own code (PublishStage),
+/// after the checks and review pass. Approving and merging stay with people.
 /// </summary>
 public sealed partial class PolicyEngine(Policies policies)
 {
     public Policies Policies { get; } = policies ?? throw new ArgumentNullException(nameof(policies));
 
-    /// <summary>
-    /// Checks a shell command an agent wants to run. <paramref name="externalWrites"/> is true only for the publish
-    /// agent, which may run <see cref="Policies.ExternalWriteCommands"/>.
-    /// </summary>
-    public PolicyDecision EvaluateShell(string commandText, bool externalWrites = false)
+    /// <summary>Checks a shell command an agent wants to run.</summary>
+    public PolicyDecision EvaluateShell(string commandText)
     {
         if (string.IsNullOrWhiteSpace(commandText))
         {
@@ -37,25 +35,14 @@ public sealed partial class PolicyEngine(Policies policies)
             }
         }
 
-        if (!externalWrites && Policies.ExternalWriteCommands.FirstOrDefault(p => Matches(commandText, p)) is { } write)
-        {
-            return PolicyDecision.Deny($"command changes a code host or tracker (pattern '{write}'); only Relay's publish step does that, after the checks and review pass");
-        }
-
-        // Only Relay pushes, and only commits that passed the checks and review.
         if (GitPush().IsMatch(commandText))
         {
             return PolicyDecision.Deny("agents may not push; Relay publishes after the checks and review pass");
         }
 
-        if (HumanDecisionCommand().IsMatch(commandText))
+        if (WritesToCodeHost(commandText))
         {
-            return HumanDecision;
-        }
-
-        if (OpensNonDraftPullRequest(commandText))
-        {
-            return DraftsOnly;
+            return PolicyDecision.Deny("agents only read code hosts and trackers; Relay itself opens and updates pull requests after the checks and review pass, and approving and merging stay with people");
         }
 
         if (OutboundMessage().IsMatch(commandText))
@@ -64,54 +51,6 @@ public sealed partial class PolicyEngine(Policies policies)
         }
 
         return PolicyDecision.Allow;
-    }
-
-    /// <summary>
-    /// Checks an MCP call that changes external state, which only the publish agent gets this far with. Whatever server
-    /// offers it, approving, voting, merging, auto-completing or taking a pull request out of draft stays with people,
-    /// and a pull request Relay opens is always a draft. Argument names are the ones the Azure DevOps and GitHub MCP
-    /// servers use; other servers' write tools pass unless their names say merge, approve or vote.
-    /// </summary>
-    public static PolicyDecision EvaluateMcpWrite(string toolName, JsonElement? arguments)
-    {
-        ArgumentNullException.ThrowIfNull(toolName);
-        var args = arguments is { ValueKind: JsonValueKind.Object } a ? a : default;
-        var draft = Flag(args, "isDraft") ?? Flag(args, "draft");
-        if (HumanDecisionTool().IsMatch(toolName)
-            || Is(args, "action", "vote")
-            || Is(args, "event", "approve")
-            || Flag(args, "autoComplete") is true
-            || draft is false)
-        {
-            return HumanDecision;
-        }
-
-        // ADO opens a PR with repo_pull_request_write and action "create" (its thread tool also has a "create" action, for
-        // comments, so the tool name must match exactly); GitHub's tool is create_pull_request.
-        var createsPullRequest = toolName.Contains("create_pull_request", StringComparison.OrdinalIgnoreCase)
-            || (toolName.EndsWith("repo_pull_request_write", StringComparison.OrdinalIgnoreCase) && Is(args, "action", "create"));
-        return createsPullRequest && draft is not true ? DraftsOnly : PolicyDecision.Allow;
-
-        static bool Is(JsonElement element, string name, string value) =>
-            element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var property)
-            && property.ValueKind == JsonValueKind.String && string.Equals(property.GetString(), value, StringComparison.OrdinalIgnoreCase);
-
-        static bool? Flag(JsonElement element, string name) =>
-            element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var property)
-            && property.ValueKind is JsonValueKind.True or JsonValueKind.False
-                ? property.GetBoolean()
-                : null;
-    }
-
-    /// <summary>
-    /// A PR create without an explicit draft flag: both CLIs open a PR ready for review by default. Quoted arguments are
-    /// removed first, so a title or body that mentions --draft cannot stand in for the flag.
-    /// </summary>
-    private static bool OpensNonDraftPullRequest(string commandText)
-    {
-        var options = QuotedArgument().Replace(commandText, " ");
-        return (GhPullRequestCreate().IsMatch(options) && !GhDraftFlag().IsMatch(options))
-            || (AzPullRequestCreate().IsMatch(options) && !AzDraftFlag().IsMatch(options));
     }
 
     /// <summary>Checks a push Relay is about to make. Relay never force-pushes.</summary>
@@ -131,42 +70,81 @@ public sealed partial class PolicyEngine(Policies policies)
     [GeneratedRegex(@"\bgit\s+(?:(?:-[cC])\s+\S+\s+|--?[\w-]+(?:=\S+)?\s+)*push\b", RegexOptions.IgnoreCase)]
     private static partial Regex GitPush();
 
-    private static readonly PolicyDecision HumanDecision =
-        PolicyDecision.Deny("approving, voting, merging, auto-completing or taking a pull request out of draft is a human decision");
+    /// <summary>
+    /// True for gh and az commands that change a code host or tracker: pull requests, issues, work items, forks,
+    /// pipeline runs, and REST calls that write. Built in rather than configured, so no relay.yaml can hand agents a
+    /// write. REST calls are judged by their method: gh api writes when it sends fields without an explicit GET (gh
+    /// then POSTs), and a GraphQL call writes when its query is a mutation or is read from a file Relay cannot see; az
+    /// rest and az devops invoke write with any method but GET. This screens what agents run directly; it is defense in
+    /// depth, not a sandbox.
+    /// </summary>
+    internal static bool WritesToCodeHost(string commandText)
+    {
+        // gh.exe and az.cmd are the same tools. Separators inside quotes (a URL's '&', a jq filter's '|') do not end a
+        // command, so they are blanked before the command line is cut into calls.
+        var command = Quoted().Replace(ToolSuffix().Replace(commandText, "$1"), q => Separator().Replace(q.Value, " "));
+        if (WriteSubcommand().IsMatch(command))
+        {
+            return true;
+        }
 
+        foreach (Match call in GhApi().Matches(command))
+        {
+            var args = call.Value;
+            var method = Method().Match(args);
+            if (method.Success ? !method.Groups["verb"].Value.Equals("GET", StringComparison.OrdinalIgnoreCase)
+                : GhGraphQl().IsMatch(args) ? args.Contains("mutation", StringComparison.OrdinalIgnoreCase) || GhFileBody().IsMatch(args)
+                : GhFields().IsMatch(args))
+            {
+                return true;
+            }
+        }
+
+        return AzRest().Matches(command).Any(call => Method().Match(call.Value) is { Success: true } m && !m.Groups["verb"].Value.Equals("GET", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [GeneratedRegex(@"\b(gh|az)\.(exe|cmd)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ToolSuffix();
+
+    /// <summary>Subcommands that write, with gh's -R/--repo allowed between the command group and the verb.</summary>
     [GeneratedRegex("""
-        \bgh\s+pr\s+(merge|review|ready)\b
-        | \baz\s+repos\s+pr\s+set-vote\b
-        | \baz\s+repos\s+pr\s+(create|update)\b.*--(status\s+completed|auto-complete|draft\s+false)\b
-        | \bgh\s+api\b.*/pulls/\d+/(merge|reviews)\b
-        | \bgh\s+api\s+graphql\b.*(mergePullRequest|enablePullRequestAutoMerge|markPullRequestReadyForReview|addPullRequestReview|submitPullRequestReview)
-        | \baz\s+devops\s+invoke\b.*--resource\s+pullRequests\b
+        \bgh\s+(pr|issue)(\s+(-R|--repo)[=\s]+\S+)?\s+(create|new|comment|edit|review|close|reopen|ready|merge|lock|unlock|delete|transfer|pin|unpin|develop)\b
+        | \bgh\s+repo\s+(create|fork|delete|edit|rename|archive|sync)\b
+        | \bgh\s+(release|label|workflow|run|secret|variable)\s+(create|edit|delete|upload|enable|disable|run|cancel|rerun|set)\b
+        | \baz\s+repos\s+(pr\s+(create|update|set-vote|reviewer\s+(add|remove)|work-item\s+(add|remove)|policy\s+queue)|create|delete|update|ref\s+(create|delete|lock|unlock))\b
+        | \baz\s+boards\s+work-item\s+(create|update|delete|relation\s+(add|remove))\b
+        | \baz\s+pipelines\s+(run|create|delete|update|build\s+queue|runs\s+tag\s+add)\b
         """, RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace)]
-    private static partial Regex HumanDecisionCommand();
+    private static partial Regex WriteSubcommand();
 
-    /// <summary>Tool names such as merge_pull_request; the arguments that ask for the same are checked by name.</summary>
-    [GeneratedRegex(@"merge|approve|vote", RegexOptions.IgnoreCase)]
-    private static partial Regex HumanDecisionTool();
+    /// <summary>One gh api call, up to the end of its command (a pipe, separator or line end).</summary>
+    [GeneratedRegex(@"\bgh\s+api\b[^|;&\n]*", RegexOptions.IgnoreCase)]
+    private static partial Regex GhApi();
 
-    private static readonly PolicyDecision DraftsOnly =
-        PolicyDecision.Deny("Relay opens pull requests as drafts only: pass the draft flag (gh pr create --draft, az repos pr create --draft true, isDraft or draft: true)");
+    /// <summary>One az rest or az devops invoke call, up to the end of its command.</summary>
+    [GeneratedRegex(@"\baz\s+(rest|devops\s+invoke)\b[^|;&\n]*", RegexOptions.IgnoreCase)]
+    private static partial Regex AzRest();
 
-    [GeneratedRegex(@"\bgh\s+pr\s+(create|new)\b", RegexOptions.IgnoreCase)]
-    private static partial Regex GhPullRequestCreate();
+    /// <summary>An explicit method: gh's -X/--method, az rest's -m/--method, az devops invoke's --http-method; separate or after '='.</summary>
+    [GeneratedRegex(@"\s(-X|-m|--method|--http-method)(\s+|=)?(?<verb>[A-Za-z]+)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex Method();
 
-    /// <summary>gh: --draft, -d or --draft=true.</summary>
-    [GeneratedRegex(@"\s(--draft|-d)(=true)?(?=\s|$)", RegexOptions.IgnoreCase)]
-    private static partial Regex GhDraftFlag();
+    [GeneratedRegex(@"\bapi\s+graphql\b", RegexOptions.IgnoreCase)]
+    private static partial Regex GhGraphQl();
 
-    [GeneratedRegex(@"\baz\s+repos\s+pr\s+create\b", RegexOptions.IgnoreCase)]
-    private static partial Regex AzPullRequestCreate();
-
-    /// <summary>az: --draft, bare or with true, yes or on. Its -d is --description, never the draft flag.</summary>
-    [GeneratedRegex(@"\s--draft(\s+(true|yes|on))?(?=\s|$)(?!\s+(false|no|off)\b)", RegexOptions.IgnoreCase)]
-    private static partial Regex AzDraftFlag();
+    /// <summary>A request body read from a file or standard input: --input, or a -F field whose value starts with '@'.</summary>
+    [GeneratedRegex(@"\s--input\b|\s(-F|--field)[\s=]*[\w.-]+=@")]
+    private static partial Regex GhFileBody();
 
     [GeneratedRegex(@"""[^""]*""|'[^']*'")]
-    private static partial Regex QuotedArgument();
+    private static partial Regex Quoted();
+
+    [GeneratedRegex(@"[|;&\n]")]
+    private static partial Regex Separator();
+
+    /// <summary>gh api's request fields and body: -f/-F, attached or separate, --field, --raw-field, --input.</summary>
+    [GeneratedRegex(@"\s(-f|-F)|\s--(field|raw-field|input)\b")]
+    private static partial Regex GhFields();
 
     [GeneratedRegex(@"\b(Send-MailMessage|send-email|az\s+communication|teams\s+message)\b", RegexOptions.IgnoreCase)]
     private static partial Regex OutboundMessage();

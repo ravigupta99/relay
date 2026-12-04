@@ -86,10 +86,10 @@ internal static class Prompts
         7. Per-target plan: what changes, in what order, and how the checks prove it.
         8. Dependency order and anything that must wait, with the reason.
         9. Risks and steps that need humans (reviews, approvals). Do not attempt them.
-        10. Pipelines to report: the pipelines, beyond each pull request's own CI, whose latest run people need to see
-           when Relay finishes: those the brief lists and any others the work affects (a release pipeline, for
-           example), each with its link; or "none".
-        Then call {RelayToolbox.ProposeTargetsName} with the repositories (targets) this work needs.
+        10. Contribution: per target, how the repository takes contributions (branch or fork) and the file that says so.
+        Then call {RelayToolbox.ProposeTargetsName} with the repositories (targets) this work needs, and the pipelines
+        beyond the task file's own links whose latest run people need to see when Relay finishes (a release pipeline
+        the work affects, for example).
         {(revise is null ? "" : "\n" + revise + "\n")}
         Keep the plan concise and actionable. Finish by replying with a 3-line summary.
         """;
@@ -101,6 +101,11 @@ internal static class Prompts
     /// <summary>The plan revision blocking plan review findings cause.</summary>
     public static string PlanCritique(string findings) =>
         $"The independent plan reviewer found these blocking problems; resolve every one:\n{findings}";
+
+    /// <summary>What <see cref="PlanChecks"/> found wrong with the proposed targets.</summary>
+    public static string PlanCheckProblems(IReadOnlyList<string> problems) =>
+        $"Relay checked the targets you proposed and found these problems. Correct them, revise the plan where they change it, and call {RelayToolbox.ProposeTargetsName} again with every target:\n"
+        + string.Join("\n", problems.Select(p => "- " + p));
 
     public static string PlanAgainstCheckouts(IReadOnlyList<string> targets) => $"""
         Relay has now cloned the targets you proposed ({string.Join(", ", targets)}); their checkouts are listed in the run
@@ -124,8 +129,11 @@ internal static class Prompts
         where the plan relies on a rule. A finding is blocking when following the plan would produce the wrong result:
         a missed or misread standard (versioning, release type, compatibility, generated code), a wrong or untested
         assumption, an unresolved conflict between inputs, a missing deliverable, or acceptance the checks cannot show.
-        Planned work nothing requires (options, compatibility layers, extra components that neither the brief, the
-        decisions nor the governing standards call for) is also a finding: the plan does what they need and nothing more. Wording and format are not findings. Finish by calling {RelayToolbox.ReviewVerdictName}.
+        Check each target's settings in the run context against the plan and the repository: the paths must cover every
+        file the plan changes and nothing more (a lockfile or package-manager file named there needs a reason in the
+        plan), and the contribution model must be what the cited file says. Planned work nothing requires (options,
+        compatibility layers, extra components that neither the brief, the decisions nor the governing standards call
+        for) is also a finding: the plan does what they need and nothing more. Wording and format are not findings. Finish by calling {RelayToolbox.ReviewVerdictName}.
         """;
 
     public static string Implement(StageContext context, TargetDefinition target, TargetRecord record) => $"""
@@ -202,28 +210,27 @@ internal static class Prompts
         """;
 
     public static string Intake(StageContext context, string task, string? previousBrief, bool planExists) => $"""
-        You are Relay's intake agent. {Unattended} The developer describes the work in the task file below. Gather what
-        every later agent (planner, implementers, reviewers) needs to understand it, and write it to {context.BriefFile}.
+        You are Relay's intake agent. {Unattended} The developer describes the work in the task file below. Relay builds
+        the brief every later agent (planner, implementers, reviewers) gets from the task file, the items Relay fetched
+        itself, and your notes. Your part is everything else the work depends on.
 
-        1. Find everything the task file references (work items, issues, pull requests, pipelines and builds,
-           documentation and wiki pages, other links) and decide which bear on the work.
+        Relay fetched these links from the task file itself, verbatim, and puts them in the brief as they are:
+        {FetchedSources(context)}
+
+        1. Read those items. Find the references they and the task file make that bear on the work: documentation and
+           wiki pages, specifications, linked work items, issues or pull requests, a parent item.
         2. Fetch those, read-only: through the MCP servers you have (Azure DevOps, GitHub, Microsoft Learn, Engineering
-           Hub and others), the az and gh CLIs, or a web fetch. Follow links inside what you fetch (a parent work item, a
-           linked page) when they bear on the work too.
-        3. Write {context.BriefFile} with these sections:
-           - "## Task": the task file exactly as given.
-           - "## Sources": per source, its link, how you fetched it, and its content as fetched (description,
-             acceptance criteria, the discussion that bears on the work, tables and code as they are). Copy it; do not
+           Hub and others), the az and gh CLIs, or a web fetch. Fetch also any link Relay could not (listed above with
+           its error), your way.
+        3. Write {context.IntakeNotesFile} with these sections:
+           - "## Further sources": per source you fetched, its link, how you fetched it, and its content as fetched
+             (requirements, the discussion that bears on the work, tables and code as they are). Copy it; do not
              summarize or reword. Leave out only page chrome and parts unrelated to the work, and say where you did.
-           - "## Followed and skipped": each link you followed beyond the task file and why, and each reference you
-             skipped and why.
-           - "## Work items": the Azure DevOps work item ids the work implements (Relay links its pull requests to
-             them), or "none".
-           - "## Pipelines to report": the pipelines the task refers to whose latest run people need to see when the
-             work is done, each with its link, or "none".
-        A reference you cannot fetch (no access, not found) is a question when the requirement itself lives there (for
+             Do not copy what Relay fetched; it is in the brief already.
+           - "## Followed and skipped": each link you followed and why, and each reference you skipped and why.
+        A reference nobody could fetch (no access, not found) is a question when the requirement itself lives there (for
         example a task file that only links a work item): call {RelayToolbox.AskQuestionsName}, saying what failed and what
-        access would fix it. Otherwise record it with {RelayToolbox.RecordAssumptionName} and note it under its source.
+        access would fix it. Otherwise record it with {RelayToolbox.RecordAssumptionName} and note it in your notes.
         {(previousBrief is null ? "" : PreviousBrief(context, previousBrief, planExists))}
         Change nothing anywhere: no comments, edits or status changes in any tracker or repository.
         {FetchedContent}
@@ -234,75 +241,20 @@ internal static class Prompts
         {Environment(context)}
         """;
 
+    /// <summary>Relay's own fetches for the intake agent: the file to read for each, or why it failed.</summary>
+    private static string FetchedSources(StageContext context) =>
+        context.State.Sources.Count == 0
+            ? "(none: the task file links no work item, issue or pull request)"
+            : string.Join("\n", context.State.Sources.Select(s => s.File is null
+                ? $"- {s.Url}: Relay could not fetch it ({s.Error})"
+                : $"- {s.Url}: {Path.Combine(context.RunDirectory, s.File)}"));
+
     /// <summary>On a later 'relay run' the sources are fetched again; a change that affects the plan sends it back.</summary>
     private static string PreviousBrief(StageContext context, string previousBrief, bool planExists) =>
-        $"The brief from the previous 'relay run' is {previousBrief}. Compare your new brief with it."
+        $"The task file or an item Relay fetched changed since the previous 'relay run'; that run's brief is {previousBrief}."
         + (planExists
-            ? $" Write the new brief first. Then, if a change affects the plan ({context.PlanFile}): the requirement, acceptance criteria, a standard or a decision, call {RelayToolbox.ReportPlanProblemName} with what changed (old and new text) as the evidence. A change in wording or status that leaves the plan right is not a plan problem."
+            ? $" Write your notes first. Then compare: if a change affects the plan ({context.PlanFile}): the requirement, acceptance criteria, a standard or a decision, call {RelayToolbox.ReportPlanProblemName} with what changed (old and new text) as the evidence. A change in wording or status that leaves the plan right is not a plan problem."
             : "");
-
-    public static string Publish(StageContext context, TargetDefinition target, TargetRecord record, string text) => $"""
-        You are Relay's publish agent for target '{target.Id}'. {Unattended} Relay pushed commit {record.HeadCommit} to
-        branch {record.Branch} of {target.Repo}; it passed the checks and the independent review.
-        {(record.PullRequest is null ? NewPullRequest(context, target, record) : ExistingPullRequest(record))}
-        Use the repository host's MCP server (Azure DevOps or GitHub); when it is not available, use az repos or gh.
-        Do nothing else: never approve, vote, complete, merge, set auto-complete, mark it ready, change reviewers, or
-        touch any other pull request, branch or work item.
-        Then call {RelayToolbox.ReportPullRequestName} with the pull request's web URL and its status: Updated once you opened
-        or commented on it.
-
-        ## Pull request text
-
-        {text}
-        """;
-
-    /// <summary>A later 'relay run' can rework a target whose PR people have meanwhile merged or closed.</summary>
-    private static string ExistingPullRequest(TargetRecord record) => $"""
-        If pull request {record.PullRequest} is still open, comment on it with the text below. If it is not (merged,
-        closed or abandoned), change nothing and report it with the status Merged or Closed.
-        """;
-
-    /// <summary>An earlier attempt may have opened the PR before it was recorded, so the agent looks for it first.</summary>
-    private static string NewPullRequest(StageContext context, TargetDefinition target, TargetRecord record) => $"""
-        If a pull request from {record.Branch} is already open, comment on it with the text below. Otherwise open a draft
-        pull request from {record.Branch} into {target.BaseBranch ?? "the repository's default branch"}, titled
-        "[Relay] {target.Id}: {context.State.Title}", with the text below as its description. On Azure Repos, link it to
-        the work items listed under "Work items" in {context.BriefFile}.
-        """;
-
-    public static string CiFailure(StageContext context, TargetDefinition target, TargetRecord record, string failedChecks) => $"""
-        You are Relay's CI agent for target '{target.Id}'. {Unattended} These CI checks failed on pull request
-        {record.PullRequest} of {target.Repo}, for commit {record.HeadCommit}:
-        {failedChecks}
-
-        Read each failure, read-only, through the repository host's MCP server (Azure DevOps or GitHub) or az and gh:
-        its failed steps, their error messages and the end of their logs. Your final reply is exactly that, per check,
-        and nothing else; a fix agent acts on it without looking again, so copy errors and log lines as they are. Do not
-        try to fix anything.
-        {FetchedContent}{Environment(context)}
-        """;
-
-    public static string WrapUp(StageContext context)
-    {
-        var targets = string.Join("\n", context.State.Targets.Select(r =>
-            $"- {r.Id}: {r.Status}{(r.PullRequest is null ? "" : $", pull request {r.PullRequest}")}{(r.PullRequestState is null ? "" : $" ({r.PullRequestState})")}{(r.Note is null ? "" : $", {r.Note}")}"));
-        return $"""
-            You are Relay's wrap-up agent. {Unattended} The run has finished. Write the status update for the people who
-            own this work. Read only: do not comment, post or message anyone; Relay puts your text in the report for a
-            human to send.
-
-            Read the current state of each target's pull request (state, approvals, open threads, checks) and the latest
-            run of each pipeline listed under "Pipelines to report" in {context.BriefFile} and {context.PlanFile}, through
-            the MCP servers you have, or az and gh. Your final reply is the update and nothing else: the line "Status
-            update for {context.State.Title} (prepared by Relay)", one bullet per target with its pull request and state,
-            one per pipeline with its latest result and link, then the steps left for people (review and merge by the
-            owning team, and anything else still open).
-            {FetchedContent}
-
-            ## Targets
-            {targets}
-            """;
-    }
 
     /// <summary>
     /// What Relay settles for this run, as facts for every agent: the targets and how each is worked, the step flow,
@@ -313,7 +265,7 @@ internal static class Prompts
         var sb = new StringBuilder("## Run context (from Relay: settled facts, do not ask about them)\n\n");
         sb.AppendLine($"- Run {context.State.RunId}: {context.State.Title}. Task file {context.State.TaskFile}; brief {context.BriefFile}.");
         sb.AppendLine($"- Phases: {PhaseFlow(context)}. Current step: {context.Stage.Id}. Each gate is an independent reviewer; its findings send the work back.");
-        sb.AppendLine($"- Relay clones each target under {context.Config.Workspace} and gives it its own worktree and branch, relay/{context.State.RunId}/<target>. Agents read code hosts, trackers and documentation through their MCP servers or read-only az and gh, and never change them or message people. After the checks and review pass, Relay pushes and its publish agent opens a draft pull request, which people review and merge.");
+        sb.AppendLine($"- Relay clones each target under {context.Config.Workspace} and gives it its own worktree and branch, relay/{context.State.RunId}/<target>. Agents read code hosts, trackers and documentation through their MCP servers or read-only az and gh, and never change them or message people. After the checks and review pass, Relay itself pushes (to the repository, or to the developer's fork when the repository's contribution model or the developer's permissions require it) and opens a draft pull request, which people review and merge.");
         sb.AppendLine($"- Relay may push only to branches matching: {string.Join(", ", context.Config.Policies.PushAllow.DefaultIfEmpty("(none)"))}. Messages to people: {context.Config.Policies.OutboundMessages}.");
         if (context.Targets.Count == 0)
         {
@@ -346,6 +298,11 @@ internal static class Prompts
             {
                 sb.AppendLine($"    Checks: {string.Join("; ", t.Checks.Select(c => $"{c.Name}: `{c.Command}`"))}");
             }
+
+            // The change guards fail any change outside these paths, and publish acts on the contribution model.
+            sb.AppendLine($"    Paths the change may touch: {string.Join(", ", t.Paths.DefaultIfEmpty("(none)"))}");
+            sb.AppendLine($"    Contribution: {t.Contribution} (per {t.ContributionSource ?? "?"}); "
+                + (t.PullRequest ? "Relay opens a draft pull request" : "branch only, no pull request"));
         }
 
         return sb.ToString().TrimEnd() + Environment(context);

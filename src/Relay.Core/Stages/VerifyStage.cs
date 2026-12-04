@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Security.Utilities;
 using Relay.Core.Agents;
 using Relay.Core.Config;
 using Relay.Core.Engine;
@@ -8,9 +9,10 @@ using Relay.Core.Runs;
 namespace Relay.Core.Stages;
 
 /// <summary>
-/// Runs each target's checks (plain commands, no agent) and the test guard (policies.test_guard: the change may not
-/// disable, skip or delete tests). When either fails, an agent gets the failure to fix it, then everything runs again,
-/// up to 'fix_cycles' times.
+/// Runs each target's checks (plain commands, no agent) and the change guards: code that reads the diff for what no
+/// agent may decide alone (tests disabled or deleted, files outside the target's planned paths, package-manager files
+/// the plan does not name, secrets). When either fails, an agent gets the failure to fix it, then everything runs again,
+/// up to 'fix_cycles' times; guard findings the fix keeps go to a human.
 /// </summary>
 public sealed class VerifyStage : IStage
 {
@@ -40,7 +42,7 @@ public sealed class VerifyStage : IStage
         await SyncAsync(context, git, target, record).ConfigureAwait(false);
         for (var cycle = 0; ; cycle++)
         {
-            var guard = await TestGuardAsync(context, git, record).ConfigureAwait(false);
+            var guard = await GuardsAsync(context, git, target, record).ConfigureAwait(false);
             var failure = guard?.Message ?? await RunChecksAsync(context, target, record, cycle, cancellationToken).ConfigureAwait(false);
             // SyncAsync committed every change before the checks ran, so anything they left (results, coverage files)
             // is check output, not part of the change; removing it keeps HEAD the commit that was verified.
@@ -49,7 +51,7 @@ public sealed class VerifyStage : IStage
             {
                 if (guard is not null)
                 {
-                    AskAboutTestChanges(context, record, guard);
+                    AskAboutGuardFindings(context, record, guard);
                 }
 
                 record.Steps["verify"] = failure is null ? StepStatus.Succeeded : StepStatus.Failed;
@@ -126,41 +128,52 @@ public sealed class VerifyStage : IStage
 
     private const string Allow = "allow";
 
-    /// <param name="Findings">Test changes no human has allowed yet.</param>
+    /// <summary>Microsoft's own secret detections (the scanner behind GitHub and Azure DevOps secret masking); thread-safe.</summary>
+    private static readonly SecretMasker Secrets = new(WellKnownRegexPatterns.PreciselyClassifiedSecurityKeys);
+
+    /// <param name="Findings">Guard findings no human has allowed yet.</param>
     /// <param name="Refused">A human already declined to allow all of them.</param>
     private sealed record GuardResult(string Message, IReadOnlyList<string> Findings, bool Refused);
 
-    private static string GuardKey(string targetId) => $"test-guard:{targetId}";
+    private static string GuardKey(string targetId) => $"guard:{targetId}";
 
     /// <summary>
-    /// Null when the change since BaseCommit disables, skips or deletes no tests other than changes a human allowed;
-    /// otherwise what it does.
+    /// Null when the change since BaseCommit passes every guard, apart from findings a human allowed; otherwise what it
+    /// does. Only the run's own changes count (<see cref="GitOps"/>: first-parent, net), so upstream code a merge brings
+    /// in never trips a guard.
     /// </summary>
-    private static async Task<GuardResult?> TestGuardAsync(StageContext context, GitOps git, TargetRecord record)
+    private static async Task<GuardResult?> GuardsAsync(StageContext context, GitOps git, TargetDefinition target, TargetRecord record)
     {
-        var guard = context.Config.Policies.TestGuard;
-        if (record.BaseCommit is null || record.HeadCommit is null || record.BaseCommit == record.HeadCommit
-            || (guard.AddedLines.Count == 0 && guard.DeletedFiles.Count == 0))
+        if (record.BaseCommit is null || record.HeadCommit is null || record.BaseCommit == record.HeadCommit)
         {
             return null;
         }
 
+        var policies = context.Config.Policies;
+        var added = await git.AddedLinesAsync(record.Checkout!, record.BaseCommit, record.HeadCommit, record.Id).ConfigureAwait(false);
+        var changed = await git.ChangedOwnFilesAsync(record.Checkout!, record.BaseCommit, record.HeadCommit, record.Id).ConfigureAwait(false);
         var findings = new SortedSet<string>(StringComparer.Ordinal);
-        if (guard.AddedLines.Count > 0)
-        {
-            var patterns = guard.AddedLines.Select(p => new Regex(p, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1))).ToList();
-            findings.UnionWith((await git.AddedLinesAsync(record.Checkout!, record.BaseCommit, record.HeadCommit, record.Id).ConfigureAwait(false))
-                .Where(a => patterns.Any(p => p.IsMatch(a.Line)))
-                .Select(a => $"- {a.File}: adds `{a.Line.Trim()}`"));
-        }
 
-        if (guard.DeletedFiles.Count > 0)
-        {
-            var patterns = guard.DeletedFiles.Select(p => new Regex(p, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1))).ToList();
-            findings.UnionWith((await git.DeletedFilesAsync(record.Checkout!, record.BaseCommit, record.HeadCommit, record.Id).ConfigureAwait(false))
-                .Where(f => patterns.Any(p => p.IsMatch(f)))
-                .Select(f => $"- deletes test file {f}"));
-        }
+        // Tests: the change may not disable, skip or delete them (policies.test_guard).
+        var skips = Patterns(policies.TestGuard.AddedLines);
+        findings.UnionWith(added.Where(a => skips.Any(p => p.IsMatch(a.Line))).Select(a => $"- {a.File}: adds `{a.Line.Trim()}`"));
+        var testFiles = Patterns(policies.TestGuard.DeletedFiles);
+        findings.UnionWith((await git.DeletedFilesAsync(record.Checkout!, record.BaseCommit, record.HeadCommit, record.Id).ConfigureAwait(false))
+            .Where(f => testFiles.Any(p => p.IsMatch(f)))
+            .Select(f => $"- deletes test file {f}"));
+
+        // Scope: every changed file lies within the paths the planner gave the target and the plan review gate passed.
+        findings.UnionWith(changed.Where(f => !target.Paths.Any(g => PathGlob.Matches(g, f)))
+            .Select(f => $"- changes {f}, outside the target's paths ({string.Join(", ", target.Paths)})"));
+
+        // Package-manager files (lockfiles, feed and SDK configuration) change only where the plan names them exactly, so
+        // an agent cannot fix a failing restore by switching a feed or pinning a different package.
+        var protectedFiles = Patterns(policies.ProtectedFiles);
+        findings.UnionWith(changed.Where(f => protectedFiles.Any(p => p.IsMatch(f)) && !target.Paths.Any(p => string.Equals(PathGlob.Normalize(p), f, StringComparison.OrdinalIgnoreCase)))
+            .Select(f => $"- changes package-manager file {f}, which the plan does not name"));
+
+        // Secrets: named by kind only, so the value never reaches a log, a prompt or the report.
+        findings.UnionWith(added.SelectMany(a => Secrets.DetectSecrets(a.Line).Select(d => $"- {a.File}: adds what looks like a secret ({d.Name}, {d.Id})")));
 
         List<Decision> decisions;
         lock (context.State)
@@ -176,22 +189,27 @@ public sealed class VerifyStage : IStage
             return null;
         }
 
-        var text = new StringBuilder("Relay's test guard: this change disables, skips or deletes tests (policies.test_guard).\n")
-            .AppendLine(string.Join("\n", findings.Take(20)))
-            .Append("Restore the tests and fix the root cause instead. If the change truly requires this, say why in your final ")
-            .Append("summary; Relay asks a human whether to allow it.");
+        var text = new StringBuilder("Relay's change guards found problems with this change:\n")
+            .AppendLine(string.Join("\n", findings.Take(30)))
+            .Append("Fix the cause instead: restore disabled or deleted tests, undo changes outside the target's paths and to ")
+            .Append("package-manager files the plan does not name, and remove secrets. If the change truly requires one of these, ")
+            .Append("say why in your final summary; Relay asks a human whether to allow it. If the work needs files outside the ")
+            .Append($"target's paths, the plan is wrong: call {RelayToolbox.ReportPlanProblemName}.");
         Directory.CreateDirectory(context.LogsDirectory);
-        RunStore.Retry(() => File.WriteAllText(Path.Combine(context.LogsDirectory, $"check-{record.Id}-test-guard.log"), text.ToString()));
+        RunStore.Retry(() => File.WriteAllText(Path.Combine(context.LogsDirectory, $"check-{record.Id}-guards.log"), text.ToString()));
         return new GuardResult(text.ToString(), [.. findings], Refused: findings.All(refused.Contains));
 
         static bool IsAllowed(Decision d) => d.Answer.Trim().StartsWith(Allow, StringComparison.OrdinalIgnoreCase);
+
+        static List<Regex> Patterns(IEnumerable<string> patterns) =>
+            [.. patterns.Select(p => new Regex(p, RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1)))];
     }
 
     /// <summary>
-    /// After the fix cycles, test changes the guard still flags go to a human, unless a human already declined all of
-    /// them. Answering "allow" lets exactly the listed changes pass; any other answer keeps them failing.
+    /// After the fix cycles, guard findings the fix kept go to a human, unless a human already declined all of them.
+    /// Answering "allow" lets exactly the listed findings pass; any other answer keeps them failing.
     /// </summary>
-    private static void AskAboutTestChanges(StageContext context, TargetRecord record, GuardResult guard)
+    private static void AskAboutGuardFindings(StageContext context, TargetRecord record, GuardResult guard)
     {
         if (guard.Refused)
         {
@@ -206,15 +224,15 @@ public sealed class VerifyStage : IStage
                 Target = record.Id,
                 Key = GuardKey(record.Id),
                 Items = [.. guard.Findings],
-                Text = $"Relay's test guard: allow these test changes in '{record.Id}'?\n" + string.Join("\n", guard.Findings),
-                Why = "The fix agent did not restore these tests. Allowing them publishes a change with tests disabled or removed.",
-                Recommendation = "restore the tests",
-                Options = ["restore the tests", $"{Allow} these test changes"],
+                Text = $"Relay's change guards: allow these changes in '{record.Id}'?\n" + string.Join("\n", guard.Findings),
+                Why = "The fix agent kept them. Allowing them publishes a change with them in it.",
+                Recommendation = "fix them",
+                Options = ["fix them", $"{Allow} these changes"],
             });
         }
 
         context.Save();
-        throw new AwaitingAnswersException($"[{context.Stage.Id}:{record.Id}] test changes need a human decision.");
+        throw new AwaitingAnswersException($"[{context.Stage.Id}:{record.Id}] guard findings need a human decision.");
     }
 
     /// <summary>Returns null when every check passes, otherwise the tail of the first failure.</summary>

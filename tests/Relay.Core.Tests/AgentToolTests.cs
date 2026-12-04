@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Relay.Core.Agents;
+using Relay.Core.Runs;
 
 namespace Relay.Core.Tests;
 
@@ -15,7 +16,7 @@ public sealed class AgentToolTests
     public async Task Tools_BindJsonArguments_AndRejectInconsistentCalls()
     {
         var toolbox = new RelayToolbox();
-        var tools = toolbox.Create(AgentTools.AskQuestions | AgentTools.RecordAssumption | AgentTools.ReviewVerdict | AgentTools.ProposeTargets | AgentTools.ReportPullRequest)
+        var tools = toolbox.Create(AgentTools.AskQuestions | AgentTools.RecordAssumption | AgentTools.ReviewVerdict | AgentTools.ProposeTargets)
             .ToDictionary(t => t.Name);
 
         await tools[RelayToolbox.AskQuestionsName].InvokeAsync(Args("""
@@ -45,21 +46,17 @@ public sealed class AgentToolTests
         Assert.AreEqual("a.cs:3", toolbox.Verdict.Findings.Single().Location);
 
         await tools[RelayToolbox.ProposeTargetsName].InvokeAsync(Args("""
-            {"targets": [{"id": "api", "repo": "https://example.com/api.git", "dependsOn": ["specs"], "checks": [{"name": "build", "command": "dotnet build"}]}]}
+            {"targets": [{"id": "api", "repo": "https://example.com/api.git", "contribution": "fork", "contributionSource": "CONTRIBUTING.md",
+                          "paths": ["sdk/api/**"], "dependsOn": ["specs"], "checks": [{"name": "build", "command": "dotnet build"}]}],
+             "pipelines": ["https://github.com/o/r/actions/workflows/release.yml"]}
             """));
         var target = toolbox.Targets.Single();
         Assert.AreEqual("api", target.Id);
+        Assert.AreEqual(Contribution.Fork, target.Contribution, "the contribution model binds from its name, whatever the case");
+        Assert.IsTrue(target.PullRequest, "a pull request unless the planner says the task wants the branch only");
         CollectionAssert.AreEqual(new[] { "specs" }, target.DependsOn);
         Assert.AreEqual(30, target.Checks.Single().TimeoutMinutes);
-
-        await Assert.ThrowsAsync<ArgumentException>(async () => await tools[RelayToolbox.ReportPullRequestName].InvokeAsync(Args("""
-            {"url": "pull request 12", "status": "Updated"}
-            """)));
-        Assert.IsNull(toolbox.PullRequest, "Relay needs the URL to check the pull request belongs to the target");
-        await tools[RelayToolbox.ReportPullRequestName].InvokeAsync(Args("""
-            {"url": "https://github.com/octo-org/octo-repo/pull/12", "status": "Closed"}
-            """));
-        Assert.AreEqual(PullRequestStatus.Closed, toolbox.PullRequest!.Status);
+        CollectionAssert.AreEqual(new[] { "https://github.com/o/r/actions/workflows/release.yml" }, toolbox.Pipelines.ToList());
     }
 
     private static AIFunctionArguments Args(string json) =>

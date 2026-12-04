@@ -7,9 +7,10 @@ namespace Relay.Core.Stages;
 /// <summary>
 /// Understand phase. An agent researches the task and the standards that govern it (each target's own agent guidance,
 /// the references the brief names) and writes plan.md, or revises it for the reasons pending in
-/// <see cref="RunState.PlanRevisions"/>. The planner also chooses the repositories (relay_propose_targets); Relay clones
-/// each new one and has the planner revise against it before the step ends, so the plan never names a repository the
-/// planner has not read.
+/// <see cref="RunState.PlanRevisions"/>. The planner also proposes the repositories (relay_propose_targets). Relay checks
+/// the proposal in code (<see cref="PlanChecks"/>) and returns problems for the planner to correct, clones each new
+/// target and has the planner revise against it, then checks the proposal against the clones; so the plan never names
+/// a repository the planner has not read, nor a contribution model the repository does not document.
 /// </summary>
 public sealed class PlanStage : IStage
 {
@@ -17,6 +18,9 @@ public sealed class PlanStage : IStage
 
     /// <summary>Times one plan step clones newly proposed targets and revises against them before it ends.</summary>
     private const int MaxGroundings = 2;
+
+    /// <summary>Times one plan step returns check problems to the planner before it fails with them.</summary>
+    private const int MaxCorrections = 2;
 
     public async Task<StageResult> ExecuteAsync(StageContext context, CancellationToken cancellationToken)
     {
@@ -30,7 +34,7 @@ public sealed class PlanStage : IStage
         }
 
         var revise = revisions.Count == 0 ? null : Prompts.PlanRevisions(context, revisions);
-        for (var groundings = 0; ; groundings++)
+        for (int groundings = 0, corrections = 0; ;)
         {
             var seen = context.State.Targets.Where(r => r.Checkout is not null).Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
             var result = await context.Agent.RunAsync(new AgentRequest
@@ -54,10 +58,6 @@ public sealed class PlanStage : IStage
             if (result.ProposedTargets.Count > 0)
             {
                 targets = result.ProposedTargets;
-                context.Targets = targets;
-                context.State.PlannedTargets = [.. targets];
-                await DropUnplannedTargetsAsync(context, targets).ConfigureAwait(false);
-                context.Save();
             }
 
             if (targets.Count == 0)
@@ -65,26 +65,47 @@ public sealed class PlanStage : IStage
                 return StageResult.Fail($"the planner proposed no targets ({RelayToolbox.ProposeTargetsName} was not called)", context.PlanFile, transcript);
             }
 
-            var unseen = targets.Where(t => !seen.Contains(t.Id)).Select(t => t.Id).ToList();
-            if (unseen.Count == 0 || groundings >= MaxGroundings)
+            // Nothing is cloned or recorded from a proposal that fails its checks.
+            var problems = await PlanChecks.ProposalAsync(context, targets, cancellationToken).ConfigureAwait(false);
+            if (problems.Count == 0)
             {
-                break;
+                if (result.ProposedTargets.Count > 0)
+                {
+                    context.Targets = targets;
+                    context.State.PlannedTargets = [.. targets];
+                    context.State.Pipelines = [.. result.ProposedPipelines];
+                    await DropUnplannedTargetsAsync(context, targets).ConfigureAwait(false);
+                    context.Save();
+                }
+
+                var provisioned = await ProvisionStage.ProvisionAsync(context, targets).ConfigureAwait(false);
+                if (!provisioned.Succeeded)
+                {
+                    return provisioned;
+                }
+
+                var unseen = targets.Where(t => !seen.Contains(t.Id)).Select(t => t.Id).ToList();
+                if (unseen.Count > 0 && groundings++ < MaxGroundings)
+                {
+                    context.Log($"[plan] cloned {string.Join(", ", unseen)}; the planner revises the plan against them");
+                    revise = Prompts.PlanAgainstCheckouts(unseen);
+                    continue;
+                }
+
+                problems = PlanChecks.InCheckouts(context, targets);
+                if (problems.Count == 0)
+                {
+                    break;
+                }
             }
 
-            var clones = await ProvisionStage.ProvisionAsync(context, StageContext.TopologicalOrder(targets)).ConfigureAwait(false);
-            if (!clones.Succeeded)
+            if (corrections++ >= MaxCorrections)
             {
-                return clones;
+                return StageResult.Fail("the proposed targets still fail Relay's checks: " + string.Join(" ", problems), context.PlanFile, transcript);
             }
 
-            var cloned = unseen.Where(id => context.State.Targets.Any(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase) && r.Checkout is not null)).ToList();
-            if (cloned.Count == 0)
-            {
-                break;
-            }
-
-            context.Log($"[plan] cloned {string.Join(", ", cloned)}; the planner revises the plan against them");
-            revise = Prompts.PlanAgainstCheckouts(cloned);
+            context.Log($"[plan] {problems.Count} problem(s) with the proposed targets; the planner corrects them");
+            revise = Prompts.PlanCheckProblems(problems);
         }
 
         lock (context.State)
@@ -93,12 +114,6 @@ public sealed class PlanStage : IStage
         }
 
         context.Save();
-        var provisioned = await ProvisionStage.ProvisionAsync(context, StageContext.TopologicalOrder(targets)).ConfigureAwait(false);
-        if (!provisioned.Succeeded)
-        {
-            return provisioned;
-        }
-
         var deliverables = Path.Combine(context.RunDirectory, "deliverables");
         return StageResult.Ok($"{targets.Count} target(s){(revisions.Count == 0 ? "" : $"; revised for {revisions.Count} reason(s)")}",
             Directory.Exists(deliverables) ? [context.PlanFile, deliverables] : [context.PlanFile]);
