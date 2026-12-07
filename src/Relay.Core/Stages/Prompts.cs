@@ -55,10 +55,15 @@ internal static class Prompts
 
     /// <summary>The plan revision a round of clarifying answers causes.</summary>
     public static string ClarifyAnswers(int round) => $"""
-        The developer answered the clarifying questions of round {round}; the answers are in the decisions above. If an
-        answer corrects Relay's understanding of the task, rewrite the plan from the beginning instead of patching
-        it. Otherwise revise every part the answers change.
+        The developer answered the clarifying questions of round {round}; the answers are in the decisions above. Revise
+        every part the answers change.
         """;
+
+    /// <summary>The instruction when the developer corrected Relay's understanding and Relay removed the earlier plan.</summary>
+    public static string PlanRewrite(IReadOnlyList<string> revisions) =>
+        "The developer corrected Relay's understanding of the task (the decisions above), so Relay removed the earlier plan: "
+        + "nothing of it carries over. Write the plan from the beginning, from the brief, the decisions and the checkouts, "
+        + $"and call {RelayToolbox.ProposeTargetsName} again. Also address:\n\n" + string.Join("\n\n", revisions.Select(r => "- " + r.Trim().ReplaceLineEndings("\n  ")));
 
     public static string Plan(StageContext context, string? revise = null) => $"""
         You are Relay's planning agent. {Unattended} Research what you need, read-only: checkouts under
@@ -99,6 +104,14 @@ internal static class Prompts
     /// <summary>The pending reasons to revise the plan (<see cref="RunState.PlanRevisions"/>), as one instruction.</summary>
     public static string PlanRevisions(StageContext context, IReadOnlyList<string> revisions) =>
         $"{context.PlanFile} is your earlier plan. Revise it for each of these reasons:\n\n" + string.Join("\n\n", revisions.Select(r => "- " + r.Trim().ReplaceLineEndings("\n  ")));
+
+    /// <summary>What a reviewer's earlier pass could not check: the commands Relay denied it.</summary>
+    public static string ReviewUnverified(string denied) => $"""
+        Your earlier review passed after Relay denied these commands, so it checked less than it claimed: {denied}
+        Verify each claim again with the view, grep and glob tools or read commands Relay allows one at a time
+        (git -C <checkout> log, show, diff, ls-tree, cat-file or grep; gh and az view and list). A claim you still
+        cannot verify is a blocking finding.
+        """;
 
     /// <summary>The plan revision blocking plan review findings cause.</summary>
     public static string PlanCritique(string findings) =>

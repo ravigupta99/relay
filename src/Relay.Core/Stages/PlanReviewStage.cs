@@ -17,10 +17,12 @@ public sealed class PlanReviewStage : IStage
     {
         ArgumentNullException.ThrowIfNull(context);
         var reviewCycles = context.Stage.Setting("review_cycles", 1);
-        var (verdict, transcript) = await ReviewAsync(context, cancellationToken).ConfigureAwait(false);
+        var (verdict, transcript, unverified) = await ReviewAsync(context, cancellationToken).ConfigureAwait(false);
         if (verdict is null)
         {
-            return StageResult.Fail("the plan reviewer did not give a verdict; run again to retry", context.PlanFile, transcript);
+            return StageResult.Fail(unverified is null
+                ? "the plan reviewer did not give a verdict; run again to retry"
+                : $"the plan reviewer passed the plan twice without verifying it (Relay denied: {unverified}); a gate never passes unchecked", context.PlanFile, transcript);
         }
 
         if (verdict.Pass)
@@ -63,11 +65,14 @@ public sealed class PlanReviewStage : IStage
 
     /// <summary>
     /// The critic's verdict, or null when it gave none (it failed, timed out, or did not call the verdict tool twice in a
-    /// row). That is a Relay or infrastructure failure, not a plan defect, so the plan is not sent back for it.
+    /// row), or passed twice after Relay denied some of its commands (<paramref name="Unverified"/> lists them): a pass
+    /// that could not check what it judged is no pass. Either is a Relay or infrastructure failure, not a plan defect,
+    /// so the plan is not sent back for it.
     /// </summary>
-    private static async Task<(ReviewVerdict? Verdict, string Transcript)> ReviewAsync(StageContext context, CancellationToken cancellationToken)
+    private static async Task<(ReviewVerdict? Verdict, string Transcript, string? Unverified)> ReviewAsync(StageContext context, CancellationToken cancellationToken)
     {
         var transcript = "";
+        string? unverified = null;
         for (var attempt = 0; attempt < 2; attempt++)
         {
             transcript = Path.Combine(context.LogsDirectory, $"agent-plan-review-{context.State.PlanReviews}-{attempt}.log");
@@ -75,7 +80,7 @@ public sealed class PlanReviewStage : IStage
             var result = await context.Agent.RunAsync(new AgentRequest
             {
                 Label = "plan-review",
-                Prompt = Prompts.PlanReview(context),
+                Prompt = Prompts.PlanReview(context) + (unverified is null ? "" : "\n\n" + Prompts.ReviewUnverified(unverified)),
                 WorkingDirectory = context.RunDirectory,
                 ReadOnlyDirectories = [context.Config.Workspace],
                 SkillDirectories = RepositoryGuidance.SkillFolders(context.State.Targets),
@@ -86,13 +91,19 @@ public sealed class PlanReviewStage : IStage
             }, cancellationToken).ConfigureAwait(false);
             RestorePlanFiles(context, before);
             context.RecordAgent(result);
+            if (result.Verdict is { Pass: true } && result.DeniedActions.Count > 0)
+            {
+                unverified = string.Join("; ", result.DeniedActions);
+                continue;
+            }
+
             if (result.Verdict is not null || !result.Completed)
             {
-                return (result.Verdict, transcript);
+                return (result.Verdict, transcript, null);
             }
         }
 
-        return (null, transcript);
+        return (null, transcript, unverified);
     }
 
     /// <summary>What the critic judges and must not change: plan.md and the run's deliverables.</summary>

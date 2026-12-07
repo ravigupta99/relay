@@ -106,26 +106,46 @@ public sealed class ReviewStage : IStage
 
         var transcript = Path.Combine(context.LogsDirectory, $"agent-review-{target.Id}-{record.ReviewRounds}.log");
         var changedFiles = await git.ChangedFilesAsync(record.Checkout!, record.BaseCommit!, head, target.Id).ConfigureAwait(false);
-        var result = await context.Agent.RunAsync(new AgentRequest
+        string? unverified = null;
+        AgentResult result;
+        // A pass after Relay denied some of the reviewer's commands checked less than it claims: the reviewer runs once
+        // more, told what was denied; a second such pass is no review at all.
+        for (var attempt = 0; ; attempt++)
         {
-            Label = $"review:{target.Id}",
-            Prompt = Prompts.Review(context, target, record, changedFiles),
-            WorkingDirectory = record.Checkout!,
-            ReadOnlyDirectories = [context.RunDirectory, .. context.Dependencies(target).Select(d => d.Record.Checkout!)],
-            Tools = AgentTools.AskQuestions | AgentTools.RecordAssumption | AgentTools.ReviewVerdict | context.PlanProblemTool,
-            Timeout = context.AgentTimeout,
-            ReadOnly = true,
-            TranscriptFile = transcript,
-        }, cancellationToken).ConfigureAwait(false);
-        // Backstop for the read-only rule: anything the reviewer changed is thrown away (before RecordAgent, which
-        // throws when the reviewer asked a question, so a rerun never commits a reviewer's edits).
-        if (await git.HeadAsync(record.Checkout!, target.Id).ConfigureAwait(false) != head || !await git.IsCleanAsync(record.Checkout!, target.Id).ConfigureAwait(false))
-        {
-            await git.ResetToAsync(record.Checkout!, head, target.Id).ConfigureAwait(false);
-            context.Log($"[review] {target.Id}: reviewer changed the checkout; changes discarded");
+            result = await context.Agent.RunAsync(new AgentRequest
+            {
+                Label = $"review:{target.Id}",
+                Prompt = Prompts.Review(context, target, record, changedFiles) + (unverified is null ? "" : "\n\n" + Prompts.ReviewUnverified(unverified)),
+                WorkingDirectory = record.Checkout!,
+                ReadOnlyDirectories = [context.RunDirectory, .. context.Dependencies(target).Select(d => d.Record.Checkout!)],
+                Tools = AgentTools.AskQuestions | AgentTools.RecordAssumption | AgentTools.ReviewVerdict | context.PlanProblemTool,
+                Timeout = context.AgentTimeout,
+                ReadOnly = true,
+                TranscriptFile = transcript,
+            }, cancellationToken).ConfigureAwait(false);
+            // Backstop for the read-only rule: anything the reviewer changed is thrown away (before RecordAgent, which
+            // throws when the reviewer asked a question, so a rerun never commits a reviewer's edits).
+            if (await git.HeadAsync(record.Checkout!, target.Id).ConfigureAwait(false) != head || !await git.IsCleanAsync(record.Checkout!, target.Id).ConfigureAwait(false))
+            {
+                await git.ResetToAsync(record.Checkout!, head, target.Id).ConfigureAwait(false);
+                context.Log($"[review] {target.Id}: reviewer changed the checkout; changes discarded");
+            }
+
+            context.RecordAgent(result, target.Id);
+            if (result.Verdict is not { Pass: true } || result.DeniedActions.Count == 0)
+            {
+                break;
+            }
+
+            unverified = string.Join("; ", result.DeniedActions);
+            if (attempt == 1)
+            {
+                record.Note = $"the reviewer passed twice without verifying (Relay denied: {unverified})";
+                context.Save();
+                return (null, transcript);
+            }
         }
 
-        context.RecordAgent(result, target.Id);
         if (!result.Completed)
         {
             record.Note = "review did not complete: " + result.Error;

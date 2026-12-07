@@ -185,10 +185,38 @@ public sealed class TargetRecord
 }
 
 /// <summary>A reviewer's finding. Blocking findings must be fixed before a human reviews the change.</summary>
-public sealed record ReviewFinding(bool Blocking, string Location, string Problem, string? Fix)
+public sealed record ReviewFinding(bool Blocking, string Location, string Problem, string? Fix, FindingKind Kind = FindingKind.Other)
 {
     public override string ToString() =>
-        $"- [{(Blocking ? "blocking" : "minor")}] {Location}: {Problem}" + (string.IsNullOrWhiteSpace(Fix) ? "" : $" Fix: {Fix}");
+        $"- [{(Blocking ? "blocking" : "minor")}, {Kind.ToString().ToLowerInvariant()}] {Location}: {Problem}" + (string.IsNullOrWhiteSpace(Fix) ? "" : $" Fix: {Fix}");
+}
+
+/// <summary>What a review finding is about. The reviewer classifies; code decides which kinds must block.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<FindingKind>))]
+public enum FindingKind
+{
+    /// <summary>A requirement or acceptance criterion the work does not meet. Always blocking.</summary>
+    Requirement,
+
+    /// <summary>The work contradicts the brief or a decision already made. Always blocking.</summary>
+    Conflict,
+
+    /// <summary>A security problem. Always blocking.</summary>
+    Security,
+
+    /// <summary>A governing standard (versioning, release type, compatibility, generated code) misread or ignored.</summary>
+    Standard,
+
+    /// <summary>A logic error or a missed edge case.</summary>
+    Logic,
+
+    /// <summary>A missing, weakened or skipped test, or acceptance the checks cannot show.</summary>
+    Tests,
+
+    /// <summary>Work outside the task's scope, or that nothing requires.</summary>
+    Scope,
+
+    Other,
 }
 
 /// <summary>A decision an agent needs from a human: what, why it matters, its recommendation, and the choices.</summary>

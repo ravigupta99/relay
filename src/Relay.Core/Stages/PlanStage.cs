@@ -33,7 +33,19 @@ public sealed class PlanStage : IStage
             revisions = [.. context.State.PlanRevisions];
         }
 
-        var revise = revisions.Count == 0 ? null : Prompts.PlanRevisions(context, revisions);
+        string? revise = null;
+        if (revisions.Contains(Prompts.ClarifyAnswers(1)) && ClarifyStage.UnderstandingCorrected(context.State))
+        {
+            // The developer corrected Relay's understanding: a plan built on the wrong one is removed, not patched, so
+            // none of its text carries over into the plan written for the right one.
+            File.Delete(context.PlanFile);
+            context.Log("[plan] the understanding was corrected; the planner writes the plan from the beginning");
+            revise = Prompts.PlanRewrite(revisions);
+        }
+        else if (revisions.Count > 0)
+        {
+            revise = Prompts.PlanRevisions(context, revisions);
+        }
         for (int groundings = 0, corrections = 0; ;)
         {
             var seen = context.State.Targets.Where(r => r.Checkout is not null).Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);

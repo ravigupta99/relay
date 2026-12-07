@@ -94,12 +94,32 @@ public sealed class ClarifyStage : IStage
             + $"{result.DecisionMap!.Count} mapped, nothing material open", map, transcript);
     }
 
+    /// <summary>Marks the confirmation of Relay's understanding and its answer (<see cref="Question.Key"/>).</summary>
+    internal const string UnderstandingKey = "understanding";
+
+    private const string Confirmed = "Yes, as stated";
+
     /// <summary>A misread task is the costliest mistake, so the developer confirms Relay's understanding once, up front.</summary>
     private static Question Confirmation(string understanding) => new()
     {
+        Key = UnderstandingKey,
         Text = $"Is Relay's understanding right? {understanding}",
         Why = "This confirms the goal and acceptance criteria before anything is built.",
-        Recommendation = "Yes, as stated",
-        Options = ["Yes, as stated", "No: say what to change"],
+        Recommendation = Confirmed,
+        Options = [Confirmed, "No: say what to change"],
     };
+
+    /// <summary>Answers that only agree. Anything longer may carry a correction ("yes, except ...").</summary>
+    private static readonly HashSet<string> Agreements = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "yes, as stated", "yes as stated", "yes", "y", "ok", "okay", "correct", "right", "confirmed", "agreed",
+    };
+
+    /// <summary>
+    /// True when the developer corrected Relay's understanding rather than confirming it. Only a plain agreement
+    /// confirms: a missed correction would leave text the developer ruled out in the plan, while a needless rewrite only
+    /// costs one planner pass.
+    /// </summary>
+    internal static bool UnderstandingCorrected(RunState state) =>
+        state.Decisions.Any(d => d.Key == UnderstandingKey && !Agreements.Contains(d.Answer.Trim().TrimEnd('.', '!')));
 }

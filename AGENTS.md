@@ -24,6 +24,15 @@ Backlog: [docs/BACKLOG.md](docs/BACKLOG.md).
   host code calls the official `az` and `gh` CLIs and stays thin.
 - Every backlog item says what it removes or replaces, not only what it adds.
 
+## Agents get full evidence
+
+- Never hand an agent a reduced form of evidence: no tails or heads of a log, no truncated text, no caps on a list
+  (findings, files, steps), no samples, excerpts or summaries Relay writes for it (docs/DESIGN.md, principle 10).
+  Give the whole artifact, or its path when it is too large to inline, and let the agent search it. The line that
+  explains a failure is usually far from where a cut lands; tails were the most common reason agents misdiagnosed.
+- Shortening is only for what people read (the report, PR text). A review of any change that touches a prompt, a
+  tool result or a stage's output checks for cuts.
+
 ## Code quality
 
 - Write code a maintainer would accept without comment: one responsibility per class, each type where a new

@@ -183,8 +183,8 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
         var readOnly = request.ReadOnly;
         var decision = permission switch
         {
-            PermissionRequestShell shell when readOnly && (shell.HasWriteFileRedirection || shell.Commands.Any(c => !c.ReadOnly)) =>
-                PolicyDecision.Deny("read-only session: Relay allows only commands it can tell are read-only. Run one simple read command at a time (no cd, loops, redirection or chained commands), or use the view, grep and glob tools"),
+            PermissionRequestShell shell when readOnly && !ReadsOnly(shell) =>
+                PolicyDecision.Deny("read-only session: Relay allows only commands it can tell are read-only: reads such as git -C <path> log/show/diff/ls-tree/cat-file/grep, gh and az view/list, and simple commands the runtime classifies as read-only, without redirection. Run them one at a time, or use the view, grep and glob tools"),
             PermissionRequestShell shell => _policy.EvaluateShell(shell.FullCommandText ?? ""),
             PermissionRequestWrite when readOnly => PolicyDecision.Deny("read-only session: file edits are not allowed"),
             PermissionRequestWrite write when !IsInside(write.ResolvedPath ?? write.FileName, request) =>
@@ -211,6 +211,33 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
         lock (denied) { denied.Add(note); }
         transcript.Append("denied: " + note);
         return PermissionDecision.Reject(decision.Reason);
+    }
+
+    /// <summary>
+    /// A command line a read-only session may run: no file redirection, and every command in it either classified
+    /// read-only by the runtime or one Relay knows only reads (<see cref="PolicyEngine.IsKnownRead"/>).
+    /// </summary>
+    private static bool ReadsOnly(PermissionRequestShell shell)
+    {
+        if (shell.HasWriteFileRedirection)
+        {
+            return false;
+        }
+
+        // Trusted by name only when every command of that name in the line is read-only, so a read-only "git status"
+        // never vouches for a "git commit" next to it; that one must be a known read on its own.
+        var readOnly = shell.Commands.GroupBy(c => c.Identifier, StringComparer.OrdinalIgnoreCase).Where(g => g.All(c => c.ReadOnly))
+            .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (shell.CommandSegments is not { } segments)
+        {
+            return shell.Commands.All(c => c.ReadOnly);
+        }
+
+        // Every command the runtime found must be accounted for: read-only by its classification, or a segment Relay
+        // knows only reads. A command it parsed out of a segment (a substitution) is never waved through by that segment.
+        var knownReads = segments.Where(s => PolicyEngine.IsKnownRead(s.FullCommandText ?? "")).Select(s => s.Identifier).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return shell.Commands.All(c => c.ReadOnly || knownReads.Contains(c.Identifier))
+            && segments.All(s => readOnly.Contains(s.Identifier) || PolicyEngine.IsKnownRead(s.FullCommandText ?? ""));
     }
 
     /// <summary>Writes go only to the working folder and the additional folders; read-only folders are excluded.</summary>

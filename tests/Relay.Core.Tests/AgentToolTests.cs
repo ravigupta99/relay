@@ -36,13 +36,17 @@ public sealed class AgentToolTests
         CollectionAssert.AreEqual(new[] { "Kept the default timeout" }, toolbox.Assumptions.ToList());
 
         await Assert.ThrowsAsync<ArgumentException>(async () => await tools[RelayToolbox.ReviewVerdictName].InvokeAsync(Args("""
-            {"pass": true, "findings": [{"blocking": true, "location": "a.cs:3", "problem": "test was disabled"}]}
+            {"pass": true, "findings": [{"blocking": true, "kind": "Tests", "location": "a.cs:3", "problem": "test was disabled"}]}
             """)));
         Assert.IsNull(toolbox.Verdict, "pass with a blocking finding is rejected");
         await tools[RelayToolbox.ReviewVerdictName].InvokeAsync(Args("""
-            {"pass": false, "findings": [{"blocking": true, "location": "a.cs:3", "problem": "test was disabled"}]}
+            {"pass": false, "findings": [{"blocking": true, "kind": "Tests", "location": "a.cs:3", "problem": "test was disabled"}]}
             """));
         Assert.IsFalse(toolbox.Verdict!.Pass);
+        await Assert.ThrowsAsync<ArgumentException>(async () => await tools[RelayToolbox.ReviewVerdictName].InvokeAsync(Args("""
+            {"pass": true, "findings": [{"blocking": false, "kind": "conflict", "location": "plan.md", "problem": "still describes the branch the developer ruled out"}]}
+            """)));
+        Assert.IsFalse(toolbox.Verdict.Pass, "a conflict with the brief or a decision is always blocking, whatever the reviewer marks");
         Assert.AreEqual("a.cs:3", toolbox.Verdict.Findings.Single().Location);
 
         await tools[RelayToolbox.ProposeTargetsName].InvokeAsync(Args("""

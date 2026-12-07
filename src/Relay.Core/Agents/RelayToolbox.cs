@@ -76,7 +76,10 @@ internal sealed class RelayToolbox
                 Give your review result and end your turn. List each finding once, most severe first. A finding is
                 blocking when it must be fixed before a human reviews the change: an unmet requirement, a logic error, a
                 missing edge case, a weakened or skipped test, a hand-edited generated file, a security problem, or a
-                change outside the task's scope. Style and naming are not findings. pass is true only when nothing is blocking.
+                change outside the task's scope. Give each finding its kind: Requirement, Conflict (with the brief or a
+                decision) and Security findings are always blocking. A claim you could not verify (a command was denied, a
+                file could not be read) is a blocking finding, never a pass. Style and naming are not findings. pass is
+                true only when nothing is blocking.
                 """));
         }
 
@@ -166,6 +169,16 @@ internal sealed class RelayToolbox
         [Description("Findings, most severe first; empty when there are none.")] Finding[]? findings = null)
     {
         var list = (findings ?? []).Where(f => !string.IsNullOrWhiteSpace(f.Problem)).ToList();
+        if (list.FirstOrDefault(f => f.Kind is null) is { } unclassified)
+        {
+            throw new ArgumentException($"Give the kind of every finding: {unclassified.Problem}");
+        }
+
+        if (list.FirstOrDefault(f => !f.Blocking && f.Kind is FindingKind.Requirement or FindingKind.Conflict or FindingKind.Security) is { } minor)
+        {
+            throw new ArgumentException($"A {minor.Kind} finding is always blocking: {minor.Problem}");
+        }
+
         var blocking = list.Where(f => f.Blocking).ToList();
         if (pass && blocking.Count > 0)
         {
@@ -182,7 +195,7 @@ internal sealed class RelayToolbox
             _verdict = new ReviewVerdict
             {
                 Pass = pass,
-                Findings = [.. list.Select(f => new ReviewFinding(f.Blocking, f.Location ?? "", f.Problem.Trim(), f.Fix))],
+                Findings = [.. list.Select(f => new ReviewFinding(f.Blocking, f.Location ?? "", f.Problem.Trim(), f.Fix, f.Kind!.Value))],
             };
         }
 
@@ -282,6 +295,7 @@ internal sealed class RelayToolbox
 
     internal sealed record Finding(
         [property: Description("True when this must be fixed before a human reviews the change.")] bool Blocking,
+        [property: Description("What the finding is about: Requirement, Conflict (with the brief or a decision), Security, Standard, Logic, Tests, Scope or Other.")] FindingKind? Kind,
         [property: Description("file:line, or the area when no single line applies.")] string? Location,
         [property: Description("What is wrong and why it matters.")] string Problem,
         [property: Description("The fix you suggest.")] string? Fix = null);

@@ -103,6 +103,77 @@ public sealed partial class PolicyEngine(Policies policies)
         return AzRest().Matches(command).Any(call => Method().Match(call.Value) is { Success: true } m && !m.Groups["verb"].Value.Equals("GET", StringComparison.OrdinalIgnoreCase));
     }
 
+    /// <summary>
+    /// True for one command (a segment of a command line, no separators) that Relay knows only reads: git's read
+    /// subcommands, also with -C &lt;path&gt;, without --output; gh and az reads; moving between folders. Read-only
+    /// sessions (the reviewers) may run these besides what the SDK itself classifies as read-only, so a reviewer can
+    /// check what it claims instead of passing unchecked.
+    /// </summary>
+    internal static bool IsKnownRead(string segment)
+    {
+        var command = ToolSuffix().Replace(segment.Trim(), "$1");
+        // A command inside a read ($(...), `...`, (...) in PowerShell) runs whatever it names.
+        if (Substitution().IsMatch(command))
+        {
+            return false;
+        }
+
+        if (GitRead().IsMatch(command))
+        {
+            return !GitArguments(command).Any(GitRunsOrWrites);
+        }
+
+        return ChangeFolder().IsMatch(command)
+            || ((GhRead().IsMatch(command) || AzRead().IsMatch(command) || ApiCall().IsMatch(command)) && !WritesToCodeHost(command)
+                && !command.Contains("--out-file", StringComparison.OrdinalIgnoreCase) && !command.Contains("--output-file", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>git's read subcommands, with -C &lt;path&gt; or --no-pager before them; no -c, which can name a program to run.</summary>
+    [GeneratedRegex(@"^git(\s+(-C\s+(""[^""]*""|'[^']*'|\S+)|--no-pager))*\s+(log|show|diff|ls-tree|ls-files|cat-file|rev-parse|status|blame|grep|describe|shortlog|merge-base|rev-list|for-each-ref|show-ref)\b", RegexOptions.None)]
+    private static partial Regex GitRead();
+
+    /// <summary>git options that write a file or run a program: long names git also accepts abbreviated.</summary>
+    private static readonly string[] GitDangerousOptions = ["--output", "--ext-diff", "--textconv", "--open-files-in-pager"];
+
+    /// <summary>The arguments as git receives them: the shell removes quotes, so they are removed before splitting.</summary>
+    private static IEnumerable<string> GitArguments(string command) =>
+        command.Replace("\"", "", StringComparison.Ordinal).Replace("'", "", StringComparison.Ordinal).Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Skip(1);
+
+    /// <summary>
+    /// A long option that is, or abbreviates (git accepts unique prefixes), one that writes or runs something; or a
+    /// group of short flags with -O (git grep's open-in-pager runs the program it names).
+    /// </summary>
+    private static bool GitRunsOrWrites(string argument)
+    {
+        if (argument.StartsWith("--", StringComparison.Ordinal))
+        {
+            var name = argument.Split('=')[0];
+            return name.Length >= 3 && GitDangerousOptions.Any(o => o.StartsWith(name, StringComparison.Ordinal));
+        }
+
+        return ShortFlags().IsMatch(argument) && argument.Contains('O', StringComparison.Ordinal);
+    }
+
+    [GeneratedRegex(@"^-[A-Za-z]")]
+    private static partial Regex ShortFlags();
+
+    [GeneratedRegex(@"\$\(|`|[<>@]\(|[({]")]
+    private static partial Regex Substitution();
+
+    /// <summary>A REST call as the command itself (not text inside another command); WritesToCodeHost judges its method.</summary>
+    [GeneratedRegex(@"^(gh\s+api|az\s+(rest|devops\s+invoke))\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ApiCall();
+
+    [GeneratedRegex(@"^(cd|Set-Location|Push-Location|Pop-Location|sl|pushd|popd)(\s|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex ChangeFolder();
+
+    [GeneratedRegex(@"^gh(\s+(-R|--repo)[=\s]+\S+)?\s+((pr|issue|run|release|workflow)(\s+(-R|--repo)[=\s]+\S+)?\s+(view|list|diff|checks|status)|repo\s+view|search\s+\w+)\b", RegexOptions.IgnoreCase)]
+    private static partial Regex GhRead();
+
+    /// <summary>az whose verb, the last word before the first option, is show or list.</summary>
+    [GeneratedRegex(@"^az(\s+[a-z][\w-]*)*\s+(show|list)(\s+-.*)?$", RegexOptions.IgnoreCase)]
+    private static partial Regex AzRead();
+
     [GeneratedRegex(@"\b(gh|az)\.(exe|cmd)\b", RegexOptions.IgnoreCase)]
     private static partial Regex ToolSuffix();
 

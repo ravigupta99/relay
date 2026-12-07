@@ -67,6 +67,25 @@ public sealed class PolicyTests
             Assert.IsTrue(policy.EvaluateShell(read).Allowed, read);
         }
 
+        // Reads a reviewer may run beyond what the runtime classifies as read-only, so it can check what it claims.
+        foreach (var read in new[] { "git -C \"D:\\ws\\specs\" ls-tree --name-only HEAD spec/", "git --no-pager log -1", "cd D:\\ws", "gh pr view 1 --repo o/r", "az repos pr show --id 1" })
+        {
+            Assert.IsTrue(PolicyEngine.IsKnownRead(read), read);
+        }
+
+        Assert.IsTrue(PolicyEngine.IsKnownRead("az repos pr show --id 1 --output json"), "az's --output is a display format");
+        foreach (var write in new[]
+        {
+            "git -C x commit -m y", "git diff --output=patch.txt", "git branch -D main", "gh pr comment 1 --body x", "az repos pr update --id 1",
+            "rm -rf src gh api user", "Remove-Item -Recurse -Force src 'az rest'", "git -c 'core.fsmonitor=rm${IFS}-rf${IFS}src;false' status",
+            "git grep -O'sh' -e x -- run.sh", "git diff --ext-diff", "az group delete -n list --yes",
+            "git grep '-Oecho${IFS}X' -e y", "git log '--output=C:\\x\\y.txt' -1", "git diff \"--ext-diff\"", "git -C . grep -e y --open-files-in-p=sh",
+            "git grep --open=echo${IFS}X -e y", "git grep -iOecho${IFS}X -e y", "cd $(rm -rf src)", "Set-Location (Remove-Item -Recurse -Force src)", "git log $(rm -rf src)",
+        })
+        {
+            Assert.IsFalse(PolicyEngine.IsKnownRead(write), write);
+        }
+
         Assert.IsTrue(policy.EvaluatePush("relay/wi-1/net").Allowed);
         Assert.IsTrue(policy.EvaluatePush("release/2.0").Allowed);
         Assert.IsFalse(policy.EvaluatePush("main").Allowed);

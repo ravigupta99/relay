@@ -41,11 +41,15 @@ public sealed class EndToEndTests
     public async Task Task_AsksQuestions_ThenPublishesADraftPullRequestWithoutAnApprovalGate()
     {
         var (config, taskFile, remote) = await ArrangeAsync();
+        bool? planLeftForRewrite = null;
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
             ("implement:app", 1) => await Task.FromResult(Ask("Rename the public Hello API?", "keep the name")),
+            // The planner's first pass after the answers: the developer corrected the understanding.
+            ("plan", 3) => Observe(() => planLeftForRewrite = File.Exists(Path.Combine(request.WorkingDirectory, "plan.md"))),
             _ => null,
         });
+        var correcting = (Question q) => q.Text.StartsWith("Is Relay's understanding right?", StringComparison.Ordinal) ? "No: greet the world too." : q.Recommendation ?? "";
 
         var first = await Run(config, taskFile, agent, new ScriptedHuman(answer: false));
 
@@ -54,9 +58,10 @@ public sealed class EndToEndTests
         StringAssert.Contains(firstReport, "## Questions for you");
         StringAssert.Contains(firstReport, "## Next steps for you\n\n- Answer 2 question(s) (below) in [questions.md](questions.md)".ReplaceLineEndings(), "what the run needs from you comes first");
 
-        var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
+        var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true, correcting));
 
         Assert.AreEqual(RunStatus.Succeeded, second.Status, second.Message);
+        Assert.IsFalse(planLeftForRewrite, "a corrected understanding removes the plan, so none of it carries over");
         StringAssert.Contains(agent.LastPrompt["plan"], "Which greeting?", "the clarify decision reaches later agents");
         StringAssert.Contains(agent.LastPrompt["implement:app"], "keep the name", "a mid-run answer reaches the rerun agent");
         CollectionAssert.AreEqual(new[]
@@ -68,7 +73,7 @@ public sealed class EndToEndTests
             + "target it proposed once cloned; the clarifier's answers send it back for revision; completed steps never run again; a step "
             + "that asked runs again once answered; publishing and the status update are Relay's own code");
         StringAssert.Contains(agent.LastPrompt["plan"], "AGENTS.md", "the planner is pointed at the cloned target's agent guidance");
-        StringAssert.Contains(agent.LastPrompt["plan"], "rewrite the plan from the beginning", "answers that correct the understanding make the planner start over");
+        StringAssert.Contains(agent.LastPrompt["plan"], "Write the plan from the beginning", "answers that correct the understanding make the planner start over");
         StringAssert.Contains(agent.LastPrompt["clarify"], "plan.md", "the clarifier reads the draft plan");
         Assert.IsTrue(agent.ReviewWasReadOnly);
         Assert.HasCount(2, second.Invocations);
@@ -277,6 +282,26 @@ public sealed class EndToEndTests
             lines[at] = "Answer: " + text;
             File.WriteAllLines(path, lines);
         }
+    }
+
+    [TestMethod]
+    public async Task ReviewerThatPassesAfterRelayDeniedItsChecks_RunsAgain_AndASecondUncheckedPassFailsTheTarget()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var unchecked_ = Verdict(pass: true) with { DeniedActions = ["Shell: git ls-tree HEAD -> read-only session"] };
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("review:app", _) => await Task.FromResult(unchecked_),
+            _ => null,
+        });
+
+        var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "review");
+
+        Assert.AreEqual(RunStatus.Failed, state.Status, "a gate never passes what it could not check");
+        Assert.AreEqual(2, agent.Labels.Count(l => l == "review:app"));
+        StringAssert.Contains(agent.LastPrompt["review:app"], "Relay denied these commands", "the second review is told what it could not check");
+        StringAssert.Contains(state.Targets.Single().Note, "passed twice without verifying");
+        Assert.IsNull(state.Targets.Single().ReviewedCommit);
     }
 
     [TestMethod]
@@ -598,6 +623,13 @@ public sealed class EndToEndTests
         var taskFile = Path.Combine(_root, "add-hello.md");
         File.WriteAllText(taskFile, "# Add a hello file\n\nCreate hello.txt at the repository root.\n");
         return (ConfigLoader.Load(userConfig), taskFile, remote);
+    }
+
+    /// <summary>Runs <paramref name="action"/> and leaves the reply to the scripted default.</summary>
+    private static AgentResult? Observe(Action action)
+    {
+        action();
+        return null;
     }
 
     private static AgentResult Run(Action action)
