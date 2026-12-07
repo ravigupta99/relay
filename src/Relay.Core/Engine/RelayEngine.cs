@@ -444,6 +444,12 @@ public sealed class RelayEngine
         var asked = DateTimeOffset.UtcNow;
         var answers = QuestionsFile.Read(state.OpenQuestions, context.RunDirectory, out var missing);
         var fromFile = answers is not null;
+        if (answers is null && missing is null && File.Exists(Path.Combine(context.RunDirectory, QuestionsFile.Name)))
+        {
+            // Untouched, or written for other questions: said here, so a file that seems answered is never ignored silently.
+            _log($"{QuestionsFile.Name} holds no answers to the open questions yet.");
+        }
+
         if (missing is not null)
         {
             // Partly answered: the developer is answering in the file, so nothing else (a prompt, accepted
