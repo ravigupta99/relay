@@ -9,7 +9,7 @@ stages:
   provision: {}      # git: clone and branch each target, so the planner and clarifier read the repositories and their guidance
   plan: {}           # agent: researches standards, writes plan.md and proposes the targets; Relay checks them, clones them, the agent reads the clones
   clarify:           # agent: grills you over the task and the draft plan; confirms its understanding first; answers revise the plan
-    with: { max_rounds: "10" }
+    with: { max_rounds: "10" }   # rounds that ask questions; a pass that finds nothing open does not count
   plan_review:       # gate: an independent read-only critic; blocking findings send the plan back
     with: { review_cycles: "1" }
   # Build, per target

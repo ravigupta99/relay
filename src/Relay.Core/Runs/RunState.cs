@@ -58,8 +58,11 @@ public sealed class RunState
     /// <summary>Answered questions. Every later agent sees them with the brief.</summary>
     public List<Decision> Decisions { get; set; } = [];
 
-    /// <summary>Clarify rounds asked so far.</summary>
+    /// <summary>Clarifier passes so far, one per plan draft; the first asks the developer to confirm Relay's understanding.</summary>
     public int ClarifyRounds { get; set; }
+
+    /// <summary>Clarifier passes that asked something; 'max_rounds' limits these.</summary>
+    public int ClarifyQuestionRounds { get; set; }
 
     /// <summary>
     /// Why the plan must change before the run goes on: answers that affect it, plan review findings, or a Build agent's

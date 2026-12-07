@@ -451,6 +451,23 @@ public sealed class EndToEndTests
     }
 
     [TestMethod]
+    public async Task ClarifierPassesThatAskNothing_DoNotUseUpTheRounds_SoRevisedPlansAreStillClarified()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        config.Stages["clarify"].With["max_rounds"] = "2";
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("implement:app", 1) => await Task.FromResult(Reply("stopped") with { PlanProblem = "the plan edits the wrong file" }),
+            _ => null,
+        });
+
+        var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "verify");
+
+        Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
+        Assert.AreEqual(3, agent.Labels.Count(l => l == "clarify"), "one round asked, one asked nothing; the revised plan still gets a pass, since only asking rounds count");
+    }
+
+    [TestMethod]
     public async Task StepsLaterStepsDependOn_IncludingBothReviewGates_CannotBeDisabled()
     {
         var (config, taskFile, remote) = await ArrangeAsync();

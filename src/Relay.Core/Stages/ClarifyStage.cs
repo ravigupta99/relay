@@ -22,9 +22,11 @@ public sealed class ClarifyStage : IStage
     {
         ArgumentNullException.ThrowIfNull(context);
         var maxRounds = context.Stage.Setting("max_rounds", 10);
-        if (context.State.ClarifyRounds >= maxRounds)
+        // The limit counts rounds that asked something, not passes: every plan revision gets a clarifier pass, and one
+        // that finds nothing open must not use up the rounds (found in the pilot: later plans went unchecked).
+        if (context.State.ClarifyQuestionRounds >= maxRounds)
         {
-            return StageResult.Ok($"{context.State.ClarifyRounds} round(s); round limit reached, the plan's own assumptions cover the rest");
+            return StageResult.Ok($"{context.State.ClarifyQuestionRounds} question round(s); round limit reached, the plan's own assumptions cover the rest");
         }
 
         var round = context.State.ClarifyRounds + 1;
@@ -83,6 +85,7 @@ public sealed class ClarifyStage : IStage
             context.State.ClarifyRounds = round;
             if (result.Questions.Count > 0)
             {
+                context.State.ClarifyQuestionRounds++;
                 // Recorded before the questions are asked, so a run resumed after the answers revises the plan first.
                 context.State.PlanRevisions.Add(Prompts.ClarifyAnswers(round));
             }
