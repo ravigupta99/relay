@@ -286,6 +286,12 @@ public sealed class RelayEngine
                 return Outcome.Stopped;
             }
 
+            // An answer that changes the plan goes to the planner before this Build step runs again on the old plan.
+            if (state.PlanRevisions.Count > 0 && Phases.CanReportPlanProblem(id))
+            {
+                return Outcome.SentBack;
+            }
+
             var stage = _stages.First(s => s.Id == id);
             var result = await ExecuteAsync(stage, context, record, run.CancellationToken).ConfigureAwait(false);
             // Bounded, in case an agent keeps asking.
@@ -460,6 +466,14 @@ public sealed class RelayEngine
         }
 
         state.Decisions.AddRange(answers);
+
+        // A person decided these, so they revise the plan without using the agents' plan-problem budget.
+        foreach (var (question, answer) in state.OpenQuestions.Zip(answers).Where(qa => qa.First.ChangesPlan))
+        {
+            state.PlanRevisions.Add($"A person answered a question that changes the plan ({question.Stage}{(question.Target is null ? "" : ":" + question.Target)}):\n"
+                + $"{question.Text}\nAnswer: {answer.Answer}");
+        }
+
         if (answers.Any(a => a.By == "human"))
         {
             state.HumanTouches.Add(new HumanTouch

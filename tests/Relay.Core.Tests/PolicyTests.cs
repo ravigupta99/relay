@@ -68,7 +68,11 @@ public sealed class PolicyTests
         }
 
         // Reads a reviewer may run beyond what the runtime classifies as read-only, so it can check what it claims.
-        foreach (var read in new[] { "git -C \"D:\\ws\\specs\" ls-tree --name-only HEAD spec/", "git --no-pager log -1", "cd D:\\ws", "gh pr view 1 --repo o/r", "az repos pr show --id 1" })
+        foreach (var read in new[]
+        {
+            "git -C \"D:\\ws\\specs\" ls-tree --name-only HEAD spec/", "git --no-pager log -1", "cd D:\\ws", "gh pr view 1 --repo o/r", "az repos pr show --id 1",
+            "select -first 5", "Select-String -Path README.md -Pattern ApiCompat", "Get-Content tsp-location.yaml", "ls tests",
+        })
         {
             Assert.IsTrue(PolicyEngine.IsKnownRead(read), read);
         }
@@ -81,6 +85,7 @@ public sealed class PolicyTests
             "git grep -O'sh' -e x -- run.sh", "git diff --ext-diff", "az group delete -n list --yes",
             "git grep '-Oecho${IFS}X' -e y", "git log '--output=C:\\x\\y.txt' -1", "git diff \"--ext-diff\"", "git -C . grep -e y --open-files-in-p=sh",
             "git grep --open=echo${IFS}X -e y", "git grep -iOecho${IFS}X -e y", "cd $(rm -rf src)", "Set-Location (Remove-Item -Recurse -Force src)", "git log $(rm -rf src)",
+            "Where-Object { Remove-Item src -Recurse }", "Get-Content $(Remove-Item x)", "Tee-Object out.txt", "Set-Content x.txt y", "sort -o src/Foo.cs src/Foo.cs",
         })
         {
             Assert.IsFalse(PolicyEngine.IsKnownRead(write), write);

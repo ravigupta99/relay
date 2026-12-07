@@ -169,10 +169,14 @@ public sealed class StageContext
             bool askHuman;
             lock (State)
             {
-                State.PlanRevisions.Add($"An agent ({source}) reports that the plan is wrong:\n{problem}");
+                // Targets working in parallel often hit the same root cause in one round. A report that arrives while an
+                // earlier agent report still waits for the planner joins that revision: it neither uses up the budget
+                // again nor asks a human again (found in the pilot: two targets' reports of one problem used it all).
+                var joins = State.PlanRevisions.Any(r => r.StartsWith(AgentReport, StringComparison.Ordinal));
+                State.PlanRevisions.Add($"{AgentReport}{source}) reports that the plan is wrong:\n{problem}");
 
                 // Intake reports once per 'relay run' at most, so its reports cannot loop and do not count.
-                var counted = Stage.Id != Phases.Intake;
+                var counted = Stage.Id != Phases.Intake && !joins;
                 askHuman = counted && State.PlanProblems >= Phases.MaxPlanProblems;
                 if (askHuman)
                 {
@@ -197,6 +201,9 @@ public sealed class StageContext
                 : new PlanProblemException($"[{source}] reports that the plan is wrong.");
         }
     }
+
+    /// <summary>How an agent's plan-problem report starts in <see cref="RunState.PlanRevisions"/>.</summary>
+    private const string AgentReport = "An agent (";
 
     /// <summary>Checkouts of the targets <paramref name="target"/> depends on that this run has provisioned.</summary>
     public IReadOnlyList<(string Id, TargetRecord Record)> Dependencies(TargetDefinition target)

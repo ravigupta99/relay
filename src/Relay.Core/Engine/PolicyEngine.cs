@@ -123,7 +123,7 @@ public sealed partial class PolicyEngine(Policies policies)
             return !GitArguments(command).Any(GitRunsOrWrites);
         }
 
-        return ChangeFolder().IsMatch(command)
+        return ChangeFolder().IsMatch(command) || ShellRead().IsMatch(command)
             || ((GhRead().IsMatch(command) || AzRead().IsMatch(command) || ApiCall().IsMatch(command)) && !WritesToCodeHost(command)
                 && !command.Contains("--out-file", StringComparison.OrdinalIgnoreCase) && !command.Contains("--output-file", StringComparison.OrdinalIgnoreCase));
     }
@@ -166,6 +166,15 @@ public sealed partial class PolicyEngine(Policies policies)
 
     [GeneratedRegex(@"^(cd|Set-Location|Push-Location|Pop-Location|sl|pushd|popd)(\s|$)", RegexOptions.IgnoreCase)]
     private static partial Regex ChangeFolder();
+
+    /// <summary>
+    /// Shell commands that only read or format what they are given, as reviewers chain them (git log | select -first 5).
+    /// Script blocks, which could run anything, are rejected before this (Substitution), and file redirection by the
+    /// permission handler; commands that write (Out-File, Tee-Object, Set-Content) are not listed, nor is a bare "sort",
+    /// which on Linux and macOS is coreutils sort (-o writes a file, --compress-program runs one).
+    /// </summary>
+    [GeneratedRegex(@"^(Select-Object|select|Select-String|sls|Get-Content|gc|cat|type|Get-ChildItem|gci|ls|dir|Get-Item|gi|Test-Path|Measure-Object|measure|Sort-Object|Format-Table|ft|Format-List|fl|Out-String|Where-Object|where|Get-Location|pwd|Resolve-Path|Split-Path|Join-Path|Write-Output|echo|head|tail|wc)(\s|$)", RegexOptions.IgnoreCase)]
+    private static partial Regex ShellRead();
 
     [GeneratedRegex(@"^gh(\s+(-R|--repo)[=\s]+\S+)?\s+((pr|issue|run|release|workflow)(\s+(-R|--repo)[=\s]+\S+)?\s+(view|list|diff|checks|status)|repo\s+view|search\s+\w+)\b", RegexOptions.IgnoreCase)]
     private static partial Regex GhRead();

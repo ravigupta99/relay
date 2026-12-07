@@ -180,6 +180,12 @@ public sealed class TargetRecord
     /// <summary>Blocking findings of the last failed review; the next reviewer must confirm each is resolved.</summary>
     public List<ReviewFinding> OpenFindings { get; set; } = [];
 
+    /// <summary>The base commit and check commands the check sanity baseline last ran for (CheckBaseline).</summary>
+    public string? BaselineKey { get; set; }
+
+    /// <summary>Checks that failed on the unchanged code at that baseline, by name, with the path of their full output.</summary>
+    public Dictionary<string, string> BaseFailures { get; set; } = [];
+
     /// <summary>
     /// The branch holding work done on a base the revised plan no longer uses (ProvisionStage.MoveToPlannedBaseAsync),
     /// named &lt;branch&gt;-previous-&lt;commit&gt;; the implementer reads it and keeps what still applies. Null when there is none.
@@ -242,6 +248,12 @@ public sealed class Question
     public string? Why { get; set; }
     public string? Recommendation { get; set; }
     public List<string> Options { get; set; } = [];
+
+    /// <summary>
+    /// The asking agent marked that an answer changes the plan (a check, a target, its scope): the answer goes to the
+    /// planner as a revision, since the agent itself may not act on it.
+    /// </summary>
+    public bool ChangesPlan { get; set; }
 }
 
 public sealed class Decision

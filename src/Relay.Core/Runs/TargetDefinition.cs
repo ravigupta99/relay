@@ -64,5 +64,12 @@ public sealed class Check
 
     /// <summary>Relative to the checkout.</summary>
     public string? WorkingDirectory { get; set; }
+
+    /// <summary>
+    /// True for a check that shows the work is done, so it fails before the work (a new test, a check for the changed
+    /// line); false for one that must pass before and after (build, existing tests, lint). Relay runs every check on the
+    /// unchanged code and sends the plan back when a check does not behave as declared (CheckBaseline).
+    /// </summary>
+    public bool FailsBeforeWork { get; set; }
     public int TimeoutMinutes { get; set; } = 30;
 }

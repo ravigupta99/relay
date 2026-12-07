@@ -313,7 +313,9 @@ internal static class Prompts
 
             if (t.Checks.Count > 0)
             {
-                sb.AppendLine($"    Checks: {string.Join("; ", t.Checks.Select(c => $"{c.Name}: `{c.Command}`"))}");
+                // A failure that was there before the work is named as such, so no agent takes it for its own.
+                sb.AppendLine($"    Checks: {string.Join("; ", t.Checks.Select(c => $"{c.Name}: `{c.Command}`"
+                    + (record?.BaseFailures.GetValueOrDefault(c.Name) is { } log ? $" (fails on the unchanged code too: {log})" : "")))}");
             }
 
             // The change guards fail any change outside these paths, and publish acts on the contribution model.
@@ -404,7 +406,10 @@ internal static class Prompts
         var sb = new StringBuilder("Targets this one depends on (their work is done; read them, do not edit them):\n");
         foreach (var (id, record) in dependencies)
         {
-            sb.AppendLine($"  - {id}: {record.Checkout} (branch {record.Branch}, changes {Short(record.BaseCommit)}..{Short(record.HeadCommit)})");
+            // What its agent found and decided is in its transcript, in full: the checkout alone shows only the result.
+            var report = Path.Combine(context.LogsDirectory, $"agent-implement-{id}.log");
+            sb.AppendLine($"  - {id}: {record.Checkout} (branch {record.Branch}, changes {Short(record.BaseCommit)}..{Short(record.HeadCommit)})"
+                + (File.Exists(report) ? $"; its implementer's full report: {report}" : ""));
         }
 
         return sb.ToString();

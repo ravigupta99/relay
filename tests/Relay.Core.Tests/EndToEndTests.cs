@@ -85,7 +85,7 @@ public sealed class EndToEndTests
         var target = second.Targets.Single();
         Assert.IsNull(target.PullRequest, "a plain git remote gets the push only: no pull request, no CI to watch");
         CollectionAssert.DoesNotContain(agent.Labels, "publish:app");
-        StringAssert.Contains(target.Checkout, Path.Combine("worktrees", second.RunId), "each run works in its own worktree");
+        StringAssert.Contains(target.Checkout, Path.Combine("worktrees", RunStore.Hash(second.RunId)), "each run works in its own worktree");
         Assert.IsFalse(Directory.Exists(target.Checkout), "a pushed, clean worktree is removed at wrapup");
         Assert.IsTrue(Directory.Exists(target.Source), "the shared clone stays for the next run");
 
@@ -206,7 +206,7 @@ public sealed class EndToEndTests
         CollectionAssert.AreEqual(new[] { "intake", "plan", "plan", "plan", "clarify", "plan", "clarify", "plan-review" }, agent.Labels,
             "each newly proposed target is cloned and planned against before the critic runs");
         CollectionAssert.AreEqual(new[] { "app" }, state.Targets.Select(t => t.Id).ToArray(), "the dropped target leaves the run");
-        Assert.IsFalse(Directory.Exists(Path.Combine(config.Workspace, "worktrees", state.RunId, "guess")), "and so does its worktree");
+        Assert.IsFalse(Directory.Exists(Path.Combine(config.Workspace, "worktrees", RunStore.Hash(state.RunId), "guess")), "and so does its worktree");
     }
 
     [TestMethod]
@@ -344,6 +344,63 @@ public sealed class EndToEndTests
     }
 
     [TestMethod]
+    public async Task CheckThatAlreadyFailsOnTheUnchangedCode_GoesBackToThePlannerOnce_AndAgentsAreToldItFailedBefore()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
+        var app = Target("app", remote, check);
+        app.Checks.Single().FailsBeforeWork = false;   // declared as a regression check, but it fails before any work
+        var agent = new ScriptedAgent(remote, targets: [app]);
+
+        var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "verify");
+
+        Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
+        var replans = agent.Requests.Where(r => r.Label == "plan").Select(r => r.Prompt).ToList();
+        Assert.IsTrue(replans.Any(p => p.Contains("'check' already fails on the unchanged code", StringComparison.Ordinal)), "the planner is told");
+        Assert.AreEqual(1, agent.Labels.Count(l => l == "implement:app"), "a plan that keeps the check after being told goes on: no loop");
+        StringAssert.Contains(agent.LastPrompt["implement:app"], "fails on the unchanged code too", "the implementer knows the failure predates the work");
+    }
+
+    [TestMethod]
+    public async Task AnswerToABuildQuestionThatChangesThePlan_GoesToThePlanner_WithoutUsingTheAgentsBudget()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("implement:app", 1) => await Task.FromResult(Reply("stopped") with
+            {
+                Questions = [new Question { Text = "Drop the lint check that fails on generated code?", Recommendation = "drop it", ChangesPlan = true }],
+            }),
+            _ => null,
+        });
+
+        var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "verify");
+
+        Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
+        StringAssert.Contains(agent.LastPrompt["plan"], "A person answered a question that changes the plan", "the answer reaches the planner, not only the agent that asked");
+        Assert.AreEqual(0, state.PlanProblems, "a person's decision does not use the agents' budget");
+    }
+
+    [TestMethod]
+    public async Task TwoTargetsReportingThePlanWrongInOneRound_CountOnce_AndNobodyIsAsked()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        config.Stages["clarify"].Enabled = false;
+        var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("implement:a", 1) or ("implement:b", 1) => await Task.FromResult(Reply("stopped") with { PlanProblem = "the shared generator config is wrong" }),
+            _ => null,
+        }, targets: [Target("a", remote, check), Target("b", remote, check)]);
+
+        var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: false), until: "verify");
+
+        Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
+        Assert.AreEqual(1, state.PlanProblems, "one root cause reported by two targets in one round uses the budget once");
+        Assert.IsEmpty(state.Decisions);
+    }
+
+    [TestMethod]
     public async Task StepsLaterStepsDependOn_IncludingBothReviewGates_CannotBeDisabled()
     {
         var (config, taskFile, remote) = await ArrangeAsync();
@@ -448,6 +505,7 @@ public sealed class EndToEndTests
         var api = second.Targets.Single(t => t.Id == "api").Checkout!;
         CollectionAssert.Contains(agent.LastRequest["implement:client"].ReadOnlyDirectories.ToList(), api, "the dependent can read its dependency's checkout");
         StringAssert.Contains(agent.LastPrompt["implement:client"], api);
+        StringAssert.Contains(agent.LastPrompt["implement:client"], "agent-implement-api.log", "and what its dependency's agent found, in full");
         Assert.IsTrue(second.Targets.All(t => t.Steps.GetValueOrDefault("review") == StepStatus.Succeeded));
         StringAssert.Contains(agent.LastPrompt["implement:api"], "Change the wire format? -> no", "the answer reaches the rerun agent");
     }
@@ -628,7 +686,7 @@ public sealed class EndToEndTests
     /// <summary>A target as the planner proposes it: a check, paths covering the whole repository, and no contribution documentation (the seed has none).</summary>
     private static TargetDefinition Target(string id, string remote, string check, params string[] dependsOn) => new()
     {
-        Id = id, Repo = remote, DependsOn = [.. dependsOn], Checks = [new Check { Name = "check", Command = check }], Paths = ["**"], ContributionSource = "none",
+        Id = id, Repo = remote, DependsOn = [.. dependsOn], Checks = [new Check { Name = "check", Command = check, FailsBeforeWork = true }], Paths = ["**"], ContributionSource = "none",
     };
 
     private string RunDirectory(RunState state) => Path.Combine(_root, "artifacts", "runs", state.RunId);

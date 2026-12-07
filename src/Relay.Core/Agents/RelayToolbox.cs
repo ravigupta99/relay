@@ -144,7 +144,7 @@ internal sealed class RelayToolbox
         {
             _questions.AddRange(valid.Select(q => new Question
             {
-                Text = q.Question.Trim(), Why = q.Why, Recommendation = q.Recommendation, Options = [.. q.Options ?? []],
+                Text = q.Question.Trim(), Why = q.Why, Recommendation = q.Recommendation, Options = [.. q.Options ?? []], ChangesPlan = q.ChangesPlan ?? false,
             }));
         }
 
@@ -226,7 +226,7 @@ internal sealed class RelayToolbox
                 Checks = [.. (t.Checks ?? []).Where(c => !string.IsNullOrWhiteSpace(c.Command)).Select(c => new Check
                 {
                     Name = string.IsNullOrWhiteSpace(c.Name) ? "check" : c.Name, Command = c.Command, WorkingDirectory = c.WorkingDirectory,
-                    TimeoutMinutes = c.TimeoutMinutes is > 0 ? c.TimeoutMinutes.Value : 30,
+                    TimeoutMinutes = c.TimeoutMinutes is > 0 ? c.TimeoutMinutes.Value : 30, FailsBeforeWork = c.FailsBeforeWork ?? false,
                 })],
                 Contribution = t.Contribution,
                 ContributionSource = t.ContributionSource?.Trim(),
@@ -291,7 +291,9 @@ internal sealed class RelayToolbox
         [property: Description("The decision needed, as one question.")] string Question,
         [property: Description("What changes depending on the answer.")] string? Why,
         [property: Description("The answer you recommend.")] string Recommendation,
-        [property: Description("Short answer options, the recommendation first.")] string[]? Options = null);
+        [property: Description("Short answer options, the recommendation first.")] string[]? Options = null,
+        [property: Description("True when an answer would change the plan (a check, a target, a target's scope), which you may not change yourself; "
+            + "Relay then gives the answer to the planner.")] bool? ChangesPlan = null);
 
     internal sealed record Finding(
         [property: Description("True when this must be fixed before a human reviews the change.")] bool Blocking,
@@ -328,5 +330,8 @@ internal sealed class RelayToolbox
         [property: Description("Short name.")] string Name,
         [property: Description("Command line.")] string Command,
         [property: Description("Folder relative to the checkout.")] string? WorkingDirectory = null,
-        [property: Description("Time limit in minutes (default 30).")] int? TimeoutMinutes = null);
+        [property: Description("Time limit in minutes (default 30).")] int? TimeoutMinutes = null,
+        [property: Description("True for a check that shows the work is done, so it fails before the work (a new test, a check for the changed line); "
+            + "false (default) for one that must pass before and after (build, existing tests, lint). Relay runs every check on the unchanged code "
+            + "and returns any that does not behave as declared.")] bool? FailsBeforeWork = null);
 }

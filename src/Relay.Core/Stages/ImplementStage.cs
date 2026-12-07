@@ -32,6 +32,28 @@ public sealed class ImplementStage : IStage
             }
         }
 
+        // Every check runs once on the unchanged code before anything is built; one that already fails there is the
+        // planner's to resolve first (CheckBaseline).
+        var baseline = new List<string>();
+        foreach (var (target, record) in context.PendingTargets(Id))
+        {
+            if (await CheckBaseline.RunAsync(context, git, target, record, cancellationToken).ConfigureAwait(false) is { } revision)
+            {
+                baseline.Add(revision);
+            }
+        }
+
+        if (baseline.Count > 0)
+        {
+            lock (context.State)
+            {
+                context.State.PlanRevisions.AddRange(baseline);
+            }
+
+            context.Save();
+            return StageResult.SendBack($"{baseline.Count} target(s) have checks that already fail on the unchanged code; the plan goes back to Understand");
+        }
+
         using var slots = new SemaphoreSlim(Math.Max(1, context.Config.Limits.MaxParallelTargets));
         var work = new Dictionary<string, Task>(StringComparer.OrdinalIgnoreCase);
 

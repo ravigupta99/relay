@@ -22,6 +22,9 @@ public sealed class RunStore
     /// Stable, readable run id per task file: its name plus a short hash of its full path, so running the same file
     /// again resumes its run and two files with the same name never share one.
     /// </summary>
+    /// <summary>The hash a run id ends with, unique per task file: the short form of the id, for paths.</summary>
+    public static string Hash(string runId) => runId[(runId.LastIndexOf('-') + 1)..];
+
     public static string RunIdFor(string taskFile)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(taskFile);

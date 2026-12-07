@@ -128,6 +128,14 @@ public sealed class ProvisionStage : IStage
     }
 
     /// <summary>
+    /// workspace/worktrees/&lt;run hash&gt;/&lt;target&gt;. The run's hash (the end of its id) rather than its whole id keeps
+    /// paths short: on Windows, tools that create files deep inside a repository (generators, virtual environments)
+    /// fail past 260 characters, and the work branch still carries the full run id.
+    /// </summary>
+    internal static string WorktreePath(StageContext context, string targetId) =>
+        Path.Combine(context.Config.Workspace, "worktrees", RunStore.Hash(context.State.RunId), targetId);
+
+    /// <summary>
     /// The git work runs outside the state lock; the record changes under it, because other repositories' provisioning
     /// saves run.json at the same time.
     /// </summary>
@@ -136,7 +144,7 @@ public sealed class ProvisionStage : IStage
         var source = await git.EnsureCloneAsync(target.Repo, context.Config.Workspace, target.Id).ConfigureAwait(false);
         // Each target has its own branch, so no two worktrees ever need the same one.
         var branch = $"relay/{context.State.RunId}/{target.Id}";
-        var checkout = Path.Combine(context.Config.Workspace, "worktrees", context.State.RunId, target.Id);
+        var checkout = WorktreePath(context, target.Id);
         await git.AddWorktreeAsync(source, checkout, branch, target.BaseBranch, target.Id).ConfigureAwait(false);
         var head = await git.HeadAsync(checkout, target.Id).ConfigureAwait(false);
         lock (context.State)
