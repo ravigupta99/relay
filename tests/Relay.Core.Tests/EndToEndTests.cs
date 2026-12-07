@@ -421,6 +421,36 @@ public sealed class EndToEndTests
     }
 
     [TestMethod]
+    public async Task ChecksARevisionGivesATargetAlreadyBuilt_AreBaselinedBesideIt_WithoutTouchingTheWork()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
+        var revised = Target("app", remote, check);
+        revised.Checks.Single().FailsBeforeWork = false;   // the revision declares it a regression check, but it fails before any work
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("implement:app", 1) => (await Write(Path.Combine(request.WorkingDirectory, "hello.txt"))) with { PlanProblem = "the check is mislabelled" },
+            ("plan", >= 4) => await Plan(request, revised),
+            _ => null,
+        });
+
+        var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "verify");
+
+        Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
+        Assert.IsTrue(agent.Requests.Where(r => r.Label == "plan").Any(r => r.Prompt.Contains("'check' already fails on the unchanged code", StringComparison.Ordinal)),
+            "the revised check is baselined although the target already has work");
+        var target = state.Targets.Single();
+        Assert.IsTrue(File.Exists(Path.Combine(target.Checkout!, "hello.txt")), "the work in the checkout is untouched");
+        Assert.IsFalse(Directory.Exists(target.Checkout + "-base"), "the temporary worktree is removed");
+
+        static async Task<AgentResult> Plan(AgentRequest request, TargetDefinition target)
+        {
+            await File.WriteAllTextAsync(Path.Combine(request.WorkingDirectory, "plan.md"), "# Plan\n");
+            return Reply("planned") with { ProposedTargets = [target] };
+        }
+    }
+
+    [TestMethod]
     public async Task StepsLaterStepsDependOn_IncludingBothReviewGates_CannotBeDisabled()
     {
         var (config, taskFile, remote) = await ArrangeAsync();

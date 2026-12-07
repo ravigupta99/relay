@@ -16,61 +16,78 @@ namespace Relay.Core.Stages;
 internal static class CheckBaseline
 {
     /// <summary>
-    /// Runs the target's checks on its base when they have not run on this base with these commands, and returns the
-    /// plan revision a new failure needs, or null. Only a target with no work of its own is at its base; for one that
-    /// has commits the baseline it already has stands.
+    /// Runs the target's checks on its base when they have not run on this base with these checks as declared, and
+    /// returns the plan revision a mismatch needs, or null. A checkout still clean at its base is used as it is; once the
+    /// target has work of its own (a revision changed its checks after it was built), the checks run in a temporary
+    /// worktree at the base, so the work is never touched.
     /// </summary>
     public static async Task<string?> RunAsync(StageContext context, GitOps git, TargetDefinition target, TargetRecord record,
         CancellationToken cancellationToken)
     {
         var key = Key(record, target);
-        if (record.Checkout is null || record.BaseCommit is null || record.BaselineKey == key)
+        if (record.Source is null || record.Checkout is null || record.BaseCommit is null || record.BaselineKey == key)
         {
             return null;
         }
 
-        // The checkout itself, not run.json, decides: an interrupted agent may have left edits or commits there that
-        // the reset after the checks would destroy.
-        if (await git.HeadAsync(record.Checkout, target.Id).ConfigureAwait(false) != record.BaseCommit
-            || !await git.IsCleanAsync(record.Checkout, target.Id).ConfigureAwait(false))
+        // The checkout itself, not run.json, decides whether it is at the base: an interrupted agent may have left
+        // edits or commits there.
+        var atBase = await git.HeadAsync(record.Checkout, target.Id).ConfigureAwait(false) == record.BaseCommit
+            && await git.IsCleanAsync(record.Checkout, target.Id).ConfigureAwait(false);
+        var root = atBase ? record.Checkout : record.Checkout + "-base";
+        if (!atBase)
         {
-            return null;
+            await git.RemoveWorktreeForcedAsync(record.Source, root, target.Id).ConfigureAwait(false);
+            await git.AddDetachedWorktreeAsync(record.Source, root, record.BaseCommit, target.Id).ConfigureAwait(false);
         }
 
         var failures = new Dictionary<string, string>(StringComparer.Ordinal);
         var mismatches = new List<string>();
-        foreach (var check in target.Checks)
+        try
         {
-            var cwd = check.WorkingDirectory is null ? record.Checkout : Path.Combine(record.Checkout, check.WorkingDirectory);
-            var log = Path.Combine(context.LogsDirectory, $"check-{target.Id}-{check.Name}-base.log");
-            bool passed;
-            if (Directory.Exists(cwd))
+            foreach (var check in target.Checks)
             {
-                passed = (await context.Commands.RunShellAsync(check.Command, cwd, TimeSpan.FromMinutes(check.TimeoutMinutes), log, cancellationToken).ConfigureAwait(false)).Succeeded;
+                var cwd = check.WorkingDirectory is null ? root : Path.Combine(root, check.WorkingDirectory);
+                var log = Path.Combine(context.LogsDirectory, $"check-{target.Id}-{check.Name}-base.log");
+                bool passed;
+                if (Directory.Exists(cwd))
+                {
+                    passed = (await context.Commands.RunShellAsync(check.Command, cwd, TimeSpan.FromMinutes(check.TimeoutMinutes), log, cancellationToken).ConfigureAwait(false)).Succeeded;
+                }
+                else
+                {
+                    // A folder the work creates: the check cannot run before the work, which is a failure, not an error.
+                    await File.WriteAllTextAsync(log, $"{cwd} does not exist on the unchanged code, so the check cannot run there.\n", cancellationToken).ConfigureAwait(false);
+                    passed = false;
+                }
+
+                // Only a check that should pass is labelled as failing before the work; one meant to fail is doing its job.
+                if (!passed && !check.FailsBeforeWork)
+                {
+                    failures[check.Name] = log;
+                }
+
+                if (passed == check.FailsBeforeWork)
+                {
+                    mismatches.Add(check.FailsBeforeWork
+                        ? $"'{check.Name}' passes before any work, so it cannot show the work is done (full output: {log})"
+                        : $"'{check.Name}' already fails on the unchanged code (full output: {log})");
+                }
+            }
+        }
+        finally
+        {
+            // Whatever the checks wrote is check output, not part of any change.
+            if (atBase)
+            {
+                await git.ResetToAsync(record.Checkout, record.BaseCommit, target.Id).ConfigureAwait(false);
             }
             else
             {
-                // A folder the work creates: the check cannot run before the work, which is a failure, not an error.
-                await File.WriteAllTextAsync(log, $"{cwd} does not exist on the unchanged code, so the check cannot run there.\n", cancellationToken).ConfigureAwait(false);
-                passed = false;
-            }
-
-            // Only a check that should pass is labelled as failing before the work; one meant to fail is doing its job.
-            if (!passed && !check.FailsBeforeWork)
-            {
-                failures[check.Name] = log;
-            }
-
-            if (passed == check.FailsBeforeWork)
-            {
-                mismatches.Add(check.FailsBeforeWork
-                    ? $"'{check.Name}' passes before any work, so it cannot show the work is done (full output: {log})"
-                    : $"'{check.Name}' already fails on the unchanged code (full output: {log})");
+                await git.RemoveWorktreeForcedAsync(record.Source, root, target.Id).ConfigureAwait(false);
             }
         }
 
-        // Whatever the checks wrote is check output, not part of any change.
-        await git.ResetToAsync(record.Checkout, record.BaseCommit, target.Id).ConfigureAwait(false);
         lock (context.State)
         {
             record.BaselineKey = key;

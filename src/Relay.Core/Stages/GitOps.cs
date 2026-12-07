@@ -69,6 +69,26 @@ public sealed class GitOps
             $"git worktree add (if '{branch}' is checked out in another folder, switch that folder to another branch first)");
     }
 
+    /// <summary>A throwaway checkout of <paramref name="commit"/>, on no branch (CheckBaseline).</summary>
+    public async Task AddDetachedWorktreeAsync(string source, string worktree, string commit, string targetId)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(worktree)!);
+        EnsureOk(await GitAsync(source, $"git-worktree-add-base-{targetId}", Long, "worktree", "add", "--detach", "--force", worktree, commit).ConfigureAwait(false),
+            "git worktree add --detach");
+    }
+
+    /// <summary>Removes a throwaway worktree with whatever it holds (check output, virtual environments); a no-op when it is gone.</summary>
+    public async Task RemoveWorktreeForcedAsync(string source, string worktree, string targetId)
+    {
+        if (Directory.Exists(worktree))
+        {
+            await GitAsync(source, $"git-worktree-remove-base-{targetId}", Long, "worktree", "remove", "--force", "--force", worktree).ConfigureAwait(false);
+            Engine.RelayEngine.TryDelete(worktree);
+        }
+
+        await GitAsync(source, $"git-worktree-prune-{targetId}", null, "worktree", "prune").ConfigureAwait(false);
+    }
+
     /// <summary>Removes a worktree that is clean and whose commits are pushed; keeps it otherwise. The branch stays.</summary>
     public async Task<bool> RemoveWorktreeAsync(string source, string worktree, string targetId)
     {
