@@ -471,6 +471,8 @@ public sealed class EndToEndTests
         StringAssert.Contains(agent.LastPrompt["implement:app"], "Fetch packages through the corporate feed.", "relay.yaml agent instructions reach every agent");
         StringAssert.Contains(agent.LastPrompt["fix-1:app"], "Fetch packages through the corporate feed.", "including fix agents");
         StringAssert.Contains(agent.LastPrompt["fix-1:app"], "change guards");
+        Assert.IsFalse(agent.LastRequest["fix-1:app"].Tools.HasFlag(AgentTools.AskQuestions),
+            "guard findings are Relay's to ask about, so an answer can allow exactly them; the fix agent explains instead");
         StringAssert.Contains(agent.LastPrompt["fix-1:app"], "tests/HelloTests.cs: adds `[TestMethod, Ignore]`");
         var target = state.Targets.Single();
         Assert.AreEqual(target.HeadCommit, target.VerifiedCommit, "the restored test passes the guard");
@@ -590,6 +592,7 @@ public sealed class EndToEndTests
         Assert.AreEqual(RunStatus.AwaitingAnswers, asked.Status, asked.Message);
         var question = asked.OpenQuestions.Single();
         StringAssert.Contains(question.Text, "tests/HelloTests.cs: adds `[Ignore]`");
+        StringAssert.Contains(question.Why, "agent-fix-2-app.log", "the human sees the fix agent's reasoning in full");
         Assert.AreEqual("app", question.Target);
 
         var allowed = await Run(config, taskFile, agent, new ScriptedHuman(answer: true, _ => "allow these test changes"), until: "verify");

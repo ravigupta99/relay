@@ -40,6 +40,7 @@ public sealed class VerifyStage : IStage
         TargetRecord record, int fixCycles, CancellationToken cancellationToken)
     {
         await SyncAsync(context, git, target, record).ConfigureAwait(false);
+        string? lastFix = null;
         for (var cycle = 0; ; cycle++)
         {
             var guard = await GuardsAsync(context, git, target, record).ConfigureAwait(false);
@@ -51,7 +52,7 @@ public sealed class VerifyStage : IStage
             {
                 if (guard is not null)
                 {
-                    AskAboutGuardFindings(context, record, guard);
+                    AskAboutGuardFindings(context, record, guard, lastFix);
                 }
 
                 record.Steps["verify"] = failure is null ? StepStatus.Succeeded : StepStatus.Failed;
@@ -66,7 +67,10 @@ public sealed class VerifyStage : IStage
             }
 
             context.Log($"[verify] {target.Id}: {Prompts.FirstLine(failure)}; fix cycle {cycle + 1}/{fixCycles}");
-            if (!await FixAsync(context, git, target, record, $"fix-{cycle + 1}", failure, cancellationToken).ConfigureAwait(false))
+            // Guard findings are Relay's to put to a human, with exactly the findings as the items an answer allows; a fix
+            // agent asking its own question would get an answer the guard cannot apply, so it explains instead.
+            lastFix = Path.Combine(context.LogsDirectory, $"agent-fix-{cycle + 1}-{target.Id}.log");
+            if (!await FixAsync(context, git, target, record, $"fix-{cycle + 1}", failure, cancellationToken, canAsk: guard is null).ConfigureAwait(false))
             {
                 record.Steps["verify"] = StepStatus.Failed;
                 record.VerifiedCommit = null;
@@ -94,17 +98,17 @@ public sealed class VerifyStage : IStage
     /// questions (after committing its work so far).
     /// </summary>
     internal static async Task<bool> FixAsync(StageContext context, GitOps git, TargetDefinition target, TargetRecord record,
-        string label, string problem, CancellationToken cancellationToken)
+        string label, string problem, CancellationToken cancellationToken, bool canAsk = true)
     {
         var before = record.HeadCommit!;
         var result = await context.Agent.RunAsync(new AgentRequest
         {
             Label = $"{label}:{target.Id}",
-            Prompt = Prompts.Fix(context, target, problem),
+            Prompt = Prompts.Fix(context, target, problem, canAsk),
             WorkingDirectory = record.Checkout!,
             AdditionalDirectories = [context.RunDirectory],
             ReadOnlyDirectories = [.. context.Dependencies(target).Select(d => d.Record.Checkout!)],
-            Tools = AgentTools.AskQuestions | AgentTools.RecordAssumption | context.PlanProblemTool,
+            Tools = (canAsk ? AgentTools.AskQuestions : AgentTools.None) | AgentTools.RecordAssumption | context.PlanProblemTool,
             Timeout = context.AgentTimeout,
             TranscriptFile = Path.Combine(context.LogsDirectory, $"agent-{label}-{target.Id}.log"),
         }, cancellationToken).ConfigureAwait(false);
@@ -209,7 +213,7 @@ public sealed class VerifyStage : IStage
     /// After the fix cycles, guard findings the fix kept go to a human, unless a human already declined all of them.
     /// Answering "allow" lets exactly the listed findings pass; any other answer keeps them failing.
     /// </summary>
-    private static void AskAboutGuardFindings(StageContext context, TargetRecord record, GuardResult guard)
+    private static void AskAboutGuardFindings(StageContext context, TargetRecord record, GuardResult guard, string? lastFix)
     {
         if (guard.Refused)
         {
@@ -225,7 +229,8 @@ public sealed class VerifyStage : IStage
                 Key = GuardKey(record.Id),
                 Items = [.. guard.Findings],
                 Text = $"Relay's change guards: allow these changes in '{record.Id}'?\n" + string.Join("\n", guard.Findings),
-                Why = "The fix agent kept them. Allowing them publishes a change with them in it.",
+                Why = "The fix agent kept them. Allowing them publishes a change with them in it."
+                    + (lastFix is null ? "" : $" The fix agent's reasoning, in full: {lastFix}"),
                 Recommendation = "fix them",
                 Options = ["fix them", $"{Allow} these changes"],
             });
