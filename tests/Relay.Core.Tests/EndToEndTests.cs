@@ -305,6 +305,45 @@ public sealed class EndToEndTests
     }
 
     [TestMethod]
+    public async Task TargetBuiltOnABaseTheRevisedPlanDrops_MovesToTheNewBase_AndKeepsItsEarlierWork()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var seed = Path.Combine(_root, "seed");
+        foreach (var args in new[] { new[] { "checkout", "-b", "generated" }, ["commit", "--allow-empty", "-m", "generated on the old base"], ["push", remote, "generated"] })
+        {
+            Assert.IsTrue((await Git(seed, args)).Succeeded);
+        }
+
+        var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
+        var onGenerated = Target("app", remote, check);
+        onGenerated.BaseBranch = "generated";
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            // The first plan, its revision against the checkout, and its revision after clarify all keep the old base.
+            ("plan", <= 3) => await Plan(request, onGenerated),
+            // The implementer builds on the old base, then shows the plan is wrong; the revision moves the target to main.
+            ("implement:app", 1) => (await Write(Path.Combine(request.WorkingDirectory, "hello.txt"))) with { PlanProblem = "the generated branch is stale; start from main" },
+            _ => null,
+        });
+
+        var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "verify");
+
+        Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
+        var target = state.Targets.Single();
+        var generated = (await Git(target.Checkout!, "rev-parse", "origin/generated")).Output.Trim();
+        Assert.IsFalse((await Git(target.Checkout!, "merge-base", "--is-ancestor", generated, "HEAD")).Succeeded, "the target is rebuilt on main, not on the dropped base");
+        var previous = (await Git(target.Checkout!, "branch", "--list", "--format=%(refname:short)", $"{target.Branch}-previous-*")).Output.Trim();
+        Assert.IsTrue((await Git(target.Checkout!, "cat-file", "-e", $"{previous}:hello.txt")).Succeeded, "the work done on the old base is kept");
+        StringAssert.Contains(agent.LastPrompt["implement:app"], previous, "the implementer is pointed at it");
+
+        static async Task<AgentResult> Plan(AgentRequest request, TargetDefinition target)
+        {
+            await File.WriteAllTextAsync(Path.Combine(request.WorkingDirectory, "plan.md"), "# Plan\n");
+            return Reply("planned") with { ProposedTargets = [target] };
+        }
+    }
+
+    [TestMethod]
     public async Task StepsLaterStepsDependOn_IncludingBothReviewGates_CannotBeDisabled()
     {
         var (config, taskFile, remote) = await ArrangeAsync();

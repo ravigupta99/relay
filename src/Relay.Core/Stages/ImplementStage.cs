@@ -20,6 +20,18 @@ public sealed class ImplementStage : IStage
         ArgumentNullException.ThrowIfNull(context);
         var git = new GitOps(context.Commands, context.LogsDirectory);
         var outcomes = new TargetOutcomes(context);
+
+        // A revised plan may have moved a target's base after it was provisioned, or after it was built; every target
+        // starts from its planned base before anything is built on it.
+        foreach (var target in context.ActiveTargets())
+        {
+            var provisioned = context.State.Targets.FirstOrDefault(r => r.Id == target.Id && r.Status != StepStatus.Skipped);
+            if (provisioned is not null)
+            {
+                await ProvisionStage.MoveToPlannedBaseAsync(context, git, target, provisioned).ConfigureAwait(false);
+            }
+        }
+
         using var slots = new SemaphoreSlim(Math.Max(1, context.Config.Limits.MaxParallelTargets));
         var work = new Dictionary<string, Task>(StringComparer.OrdinalIgnoreCase);
 
@@ -120,6 +132,7 @@ public sealed class ImplementStage : IStage
                 record.Steps[Id] = StepStatus.Succeeded;
                 record.Status = StepStatus.Running;
                 record.Note = null;
+                record.PreviousWork = null;
             }
             else
             {

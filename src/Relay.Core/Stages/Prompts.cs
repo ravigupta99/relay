@@ -164,6 +164,7 @@ internal static class Prompts
         Follow the section for '{target.Id}' in the plan: {context.PlanFile}
         Branch: {record.Branch} (already checked out).
         {(record.HeadCommit != record.BaseCommit ? Rework : "")}
+        {(record.PreviousWork is null ? "" : $"The revised plan moved this target to a new base branch. Work done on the old base is on branch {record.PreviousWork}: read it (git log and git show) and redo on this branch what still applies; do not merge or cherry-pick history from the old base.")}
         {(string.IsNullOrWhiteSpace(target.Instructions) ? "" : "Target instructions: " + target.Instructions)}
         {DependencyCheckouts(context, target)}
         Checks Relay runs after you finish (make them pass):

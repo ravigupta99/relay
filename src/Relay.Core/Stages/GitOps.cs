@@ -130,6 +130,18 @@ public sealed class GitOps
             $"git remote {name}");
     }
 
+    /// <summary>
+    /// True when <paramref name="commit"/> is in the history of <paramref name="reference"/>, false when it is not, null
+    /// when git cannot tell (for example the reference does not exist).
+    /// </summary>
+    public async Task<bool?> IsAncestorAsync(string path, string commit, string reference, string targetId) =>
+        (await GitAsync(path, $"git-isancestor-{targetId}", null, "merge-base", "--is-ancestor", commit, reference).ConfigureAwait(false)).ExitCode switch
+        {
+            0 => true,
+            1 => false,
+            _ => null,
+        };
+
     public async Task<string> DefaultBranchAsync(string path, string targetId)
     {
         var head = await GitAsync(path, $"git-defaultbranch-{targetId}", null, "symbolic-ref", "--short", "refs/remotes/origin/HEAD").ConfigureAwait(false);

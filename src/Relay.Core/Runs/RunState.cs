@@ -180,6 +180,12 @@ public sealed class TargetRecord
     /// <summary>Blocking findings of the last failed review; the next reviewer must confirm each is resolved.</summary>
     public List<ReviewFinding> OpenFindings { get; set; } = [];
 
+    /// <summary>
+    /// The branch holding work done on a base the revised plan no longer uses (ProvisionStage.MoveToPlannedBaseAsync),
+    /// named &lt;branch&gt;-previous-&lt;commit&gt;; the implementer reads it and keeps what still applies. Null when there is none.
+    /// </summary>
+    public string? PreviousWork { get; set; }
+
     /// <summary>Times the code review gate sent this target back to Build; after 'review_cycles' the target fails.</summary>
     public int ReviewRounds { get; set; }
 }

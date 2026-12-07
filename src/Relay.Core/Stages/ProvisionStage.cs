@@ -34,11 +34,9 @@ public sealed class ProvisionStage : IStage
             foreach (var target in targets)
             {
                 var record = context.State.GetOrAddTarget(target.Id);
-                // Wrapup removes a published worktree; a revised plan that reworks the target needs it back.
-                if (record.Steps.GetValueOrDefault("provision") != StepStatus.Succeeded || !Directory.Exists(record.Checkout))
-                {
-                    pending.Add((target, record));
-                }
+                // Wrapup removes a published worktree; a revised plan that reworks the target needs it back. A worktree that
+                // exists is still checked against the plan's base branch, which a revision may have changed.
+                pending.Add((target, record));
             }
         }
 
@@ -46,10 +44,87 @@ public sealed class ProvisionStage : IStage
         {
             foreach (var (target, record) in repository)
             {
-                await ProvisionTargetAsync(context, git, target, record).ConfigureAwait(false);
+                if (record.Steps.GetValueOrDefault("provision") == StepStatus.Succeeded && Directory.Exists(record.Checkout))
+                {
+                    await MoveToPlannedBaseAsync(context, git, target, record).ConfigureAwait(false);
+                }
+                else
+                {
+                    await ProvisionTargetAsync(context, git, target, record).ConfigureAwait(false);
+                }
             }
         })).ConfigureAwait(false);
         return StageResult.Ok($"{targets.Count} target(s) ready");
+    }
+
+    /// <summary>
+    /// Puts a target back on its planned base branch when a revised plan changed it: the commit Relay started from must be
+    /// in that branch's history (a fact git answers, not a judgment). The branch is reset to the new base and the target
+    /// is built again; commits made on the old base are kept on a branch beside it (<see cref="TargetRecord.PreviousWork"/>)
+    /// for the implementer to reuse, never thrown away. A published target is never moved: that stops the step for a
+    /// person. True when the target moved.
+    /// </summary>
+    internal static async Task<bool> MoveToPlannedBaseAsync(StageContext context, GitOps git, TargetDefinition target, TargetRecord record)
+    {
+        if (record.Source is null || record.Checkout is null || record.BaseCommit is null || !Directory.Exists(record.Checkout))
+        {
+            return false;
+        }
+
+        var baseBranch = target.BaseBranch ?? await git.DefaultBranchAsync(record.Source, target.Id).ConfigureAwait(false);
+        // A base branch created after the clone's last fetch would otherwise be missing, and look like no change.
+        GitOps.EnsureOk(await git.GitAsync(record.Source, $"git-fetch-base-{target.Id}", TimeSpan.FromMinutes(30), "fetch", "origin", baseBranch).ConfigureAwait(false), $"git fetch origin {baseBranch}");
+        switch (await git.IsAncestorAsync(record.Checkout, record.BaseCommit, "origin/" + baseBranch, target.Id).ConfigureAwait(false))
+        {
+            case true:
+                return false;
+            case null:
+                throw new InvalidOperationException($"{target.Id}: git cannot tell whether {record.BaseCommit[..8]} is on origin/{baseBranch}; see logs/git-isancestor-{target.Id}.log.");
+        }
+
+        // A published branch cannot be moved under its pull request: the remote would refuse the rebuilt branch, and the
+        // pull request would still target the old base. That is for a person to decide.
+        if (record.PullRequest is not null || context.State.Writes.Any(w => w.Key.StartsWith($"push:{target.Id}:", StringComparison.Ordinal)))
+        {
+            throw new InvalidOperationException($"{target.Id}: the revised plan moves it to {baseBranch}, but {record.Branch} is already published"
+                + (record.PullRequest is null ? "" : $" ({record.PullRequest})") + ". Close that pull request and start a new task file for the work on the new base, or revise the plan to keep the old base.");
+        }
+
+        await git.CommitPendingAsync(record.Checkout, target.Id, $"Relay: uncommitted changes for {target.Id} before moving to {baseBranch}").ConfigureAwait(false);
+        var head = await git.HeadAsync(record.Checkout, target.Id).ConfigureAwait(false);
+        string? previous = null;
+        if (head != record.BaseCommit)
+        {
+            // Named after the commit it keeps, so a later move never overwrites an earlier backup.
+            previous = $"{record.Branch}-previous-{head[..8]}";
+            if (!(await git.GitAsync(record.Checkout, $"git-previous-base-{target.Id}", null, "rev-parse", "--verify", "--quiet", "refs/heads/" + previous).ConfigureAwait(false)).Succeeded)
+            {
+                GitOps.EnsureOk(await git.GitAsync(record.Checkout, $"git-previous-base-{target.Id}", null, "branch", previous, head).ConfigureAwait(false), "git branch");
+            }
+        }
+
+        await git.ResetToAsync(record.Checkout, "origin/" + baseBranch, target.Id).ConfigureAwait(false);
+        var moved = await git.HeadAsync(record.Checkout, target.Id).ConfigureAwait(false);
+        lock (context.State)
+        {
+            record.BaseCommit = moved;
+            record.HeadCommit = moved;
+            record.VerifiedCommit = null;
+            record.ReviewedCommit = null;
+            record.OpenFindings = [];
+            record.PreviousWork = previous ?? record.PreviousWork;
+            foreach (var step in new[] { "implement", "verify", Engine.Phases.CodeReviewGate }.Where(record.Steps.ContainsKey))
+            {
+                record.Steps[step] = StepStatus.Pending;
+            }
+
+            record.Status = StepStatus.Running;
+            record.Note = $"moved to {baseBranch}, the plan's base" + (previous is null ? "" : $"; earlier work kept on {previous}");
+        }
+
+        context.Save();
+        context.Log($"[{context.Stage.Id}] {target.Id}: {record.Note}");
+        return true;
     }
 
     /// <summary>
