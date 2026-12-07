@@ -7,7 +7,8 @@ namespace Relay.Core.Stages;
 /// <summary>
 /// The plan review gate: a separate, read-only critic that did not write the plan reviews plan.md against the brief,
 /// the decisions and the standards. Blocking findings send the plan back to the Understand phase, up to 'review_cycles'
-/// times; findings still open after that go to a human, whose answers send it back once more.
+/// times per plan (a pass resets the count); findings still open after that go to a human, whose answers send it back
+/// once more.
 /// </summary>
 public sealed class PlanReviewStage : IStage
 {
@@ -27,6 +28,15 @@ public sealed class PlanReviewStage : IStage
 
         if (verdict.Pass)
         {
+            // review_cycles bounds the back and forth over one plan. Once a plan passes, a later revision (answers, a
+            // plan problem, a changed source) is a new plan and gets its own cycles, instead of sending every finding
+            // straight to a human (found in the pilot: the one cycle was spent hours earlier on a plan that passed).
+            lock (context.State)
+            {
+                context.State.PlanReviews = 0;
+            }
+
+            context.Save();
             return StageResult.Ok("plan review passed", context.PlanFile, transcript);
         }
 

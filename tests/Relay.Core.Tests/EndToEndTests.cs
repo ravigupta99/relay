@@ -401,6 +401,26 @@ public sealed class EndToEndTests
     }
 
     [TestMethod]
+    public async Task PlanRevisedAfterItPassedReview_GetsItsOwnReviewCycle_InsteadOfGoingToAHuman()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            // The first plan uses its one review cycle, then passes; a later revision fails review again.
+            ("plan-review", 1) => await Task.FromResult(Verdict(pass: false, "the first draft misses a deliverable")),
+            ("implement:app", 1) => Reply("stopped") with { PlanProblem = "the plan edits the wrong file" },
+            ("plan-review", 3) => Verdict(pass: false, "the revision left a stale instruction"),
+            _ => null,
+        });
+
+        var state = await Run(config, taskFile, agent, new NoAnswersFor("plan_review", new ScriptedHuman(answer: true)), until: "verify");
+
+        Assert.AreEqual(RunStatus.Paused, state.Status, "the finding on the revised plan went back to the planner, not to a human");
+        Assert.AreEqual(4, agent.Labels.Count(l => l == "plan-review"));
+        StringAssert.Contains(agent.LastPrompt["plan"], "the revision left a stale instruction");
+    }
+
+    [TestMethod]
     public async Task StepsLaterStepsDependOn_IncludingBothReviewGates_CannotBeDisabled()
     {
         var (config, taskFile, remote) = await ArrangeAsync();

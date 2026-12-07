@@ -67,7 +67,10 @@ public sealed class RunState
     /// </summary>
     public List<string> PlanRevisions { get; set; } = [];
 
-    /// <summary>Times the plan review gate sent the plan back; after 'review_cycles' its findings go to a human.</summary>
+    /// <summary>
+    /// Times the plan review gate sent the current plan back since it last passed; after 'review_cycles' its findings go
+    /// to a human.
+    /// </summary>
     public int PlanReviews { get; set; }
 
     /// <summary>Times a Build agent sent the run back to Understand; after two the next report goes to a human.</summary>
