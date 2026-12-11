@@ -71,9 +71,15 @@ public sealed class CiStage : IStage
 
                     context.Log($"[ci] {target.Id}: {checks.Failed.Count} failing check(s), fix cycle {cycle + 1}/{maxCycles}");
                     var details = await FailureDetailsAsync(context, target, record, checks.Failed, cycle + 1, cancellationToken).ConfigureAwait(false);
-                    if (!await VerifyStage.FixAsync(context, git, target, record, $"ci-fix-{cycle + 1}", details, cancellationToken).ConfigureAwait(false))
+                    var before = record.HeadCommit;
+                    if (!await VerifyStage.FixAsync(context, git, target, record, $"ci-fix-{cycle + 1}", details, cancellationToken, canAsk: false).ConfigureAwait(false))
                     {
                         return false;
+                    }
+
+                    if (record.HeadCommit == before)
+                    {
+                        AskWhetherWaitingOnPeople(context, record, checks.Failed, Path.Combine(context.LogsDirectory, $"agent-ci-fix-{cycle + 1}-{target.Id}.log"));
                     }
                 }
 
@@ -106,7 +112,8 @@ public sealed class CiStage : IStage
         {
             try
             {
-                var checks = await host.ReadAsync(context.Commands, record.PullRequest!, context.TempDirectory, context.LogsDirectory, cancellationToken).ConfigureAwait(false);
+                var checks = (await host.ReadAsync(context.Commands, record.PullRequest!, context.TempDirectory, context.LogsDirectory, cancellationToken).ConfigureAwait(false))
+                    .WithWaitingOnPeople(DecidedWaitingOnPeople(context, record));
                 record.PullRequestState = checks.Summary();
                 context.Save();
                 var current = checks.HeadCommit is null || string.Equals(checks.HeadCommit, record.HeadCommit, StringComparison.OrdinalIgnoreCase);
@@ -159,6 +166,57 @@ public sealed class CiStage : IStage
         }
 
         return text.ToString();
+    }
+
+    private const string WaitsOnPeople = "waits on people";
+
+    private static string PeopleKey(string targetId, string check) => $"ci-people:{targetId}:{check}";
+
+    /// <summary>The checks a person said wait on people for this target's pull request (also applied when wrapup reads it).</summary>
+    internal static HashSet<string> DecidedWaitingOnPeople(StageContext context, TargetRecord record)
+    {
+        lock (context.State)
+        {
+            return [.. context.State.Decisions
+                .Where(d => d.Key is { } key && key.StartsWith(PeopleKey(record.Id, ""), StringComparison.Ordinal)
+                    && d.Answer.Trim() is var answer
+                    && (answer.StartsWith("wait", StringComparison.OrdinalIgnoreCase) || answer.StartsWith("yes", StringComparison.OrdinalIgnoreCase)))
+                .Select(d => d.Key![PeopleKey(record.Id, "").Length..])];
+        }
+    }
+
+    /// <summary>
+    /// A check the fix agent changed nothing for may wait on people (a label, an approval, a sign-off), which no host
+    /// marks apart from CI. Relay asks once per check; "waits on people" (or "yes") reports it as such from then on,
+    /// anything else keeps it for the fix agents. The fix agent gets no question tool, so this is the one question about the check.
+    /// </summary>
+    private static void AskWhetherWaitingOnPeople(StageContext context, TargetRecord record, IReadOnlyList<CheckResult> failed, string transcript)
+    {
+        lock (context.State)
+        {
+            var asked = failed.DistinctBy(c => c.Name).Where(c => !context.State.Decisions.Any(d => d.Key == PeopleKey(record.Id, c.Name))).ToList();
+            if (asked.Count == 0)
+            {
+                return;
+            }
+
+            context.State.OpenQuestions.AddRange(asked.Select(c => new Question
+            {
+                Stage = context.Stage.Id,
+                Target = record.Id,
+                Key = PeopleKey(record.Id, c.Name),
+                Items = [c.Name],
+                Text = $"CI check '{c.Name}' fails on {record.PullRequest} ({c.Link ?? "no link"}), and the fix agent changed nothing. "
+                    + $"Answer '{WaitsOnPeople}' if it fails until someone acts (adds a label, approves, signs off), or 'fix it' to keep sending it to fix agents.",
+                Why = "If it waits on people, Relay reports it as such and sends it to no more fix agents for this pull request; "
+                    + $"otherwise fix agents try again. The fix agent's reasoning, in full: {transcript}",
+                Recommendation = "fix it",
+                Options = ["fix it", WaitsOnPeople],
+            }));
+        }
+
+        context.Save();
+        throw new AwaitingAnswersException($"[{context.Stage.Id}:{record.Id}] failing CI checks the fix agent left alone need a human decision.");
     }
 
     /// <summary>A CI fix gets the same scrutiny as the original change before it is pushed: the checks, then the code review gate.</summary>

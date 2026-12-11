@@ -100,7 +100,12 @@ public abstract partial class CodeHost
             {
                 // Check runs (Actions and apps) and commit statuses (older integrations) report in different fields.
                 var isRun = Text(check, "__typename") == "CheckRun";
+                // Job names repeat across workflows, so a check run is named by its workflow too, as 'gh pr checks' does.
                 var name = (isRun ? Text(check, "name") : Text(check, "context")) ?? "check";
+                if (isRun && Text(check, "workflowName") is { Length: > 0 } workflow)
+                {
+                    name = $"{workflow} / {name}";
+                }
                 var link = isRun ? Text(check, "detailsUrl") : Text(check, "targetUrl");
                 CheckState? state = isRun
                     ? Text(check, "status") is "WAITING" ? null
@@ -240,6 +245,16 @@ public sealed record PullRequestChecks(PullRequestOutcome Outcome, string? HeadC
     public bool Pending => Ci.Any(c => c.State == CheckState.Pending);
 
     public IReadOnlyList<CheckResult> Failed => [.. Ci.Where(c => c.State == CheckState.Failed)];
+
+    /// <summary>
+    /// These checks, when failing, wait on people (labels, approvals, sign-off) rather than on a fix: a person decided so
+    /// (CiStage). No host marks such a check apart from CI, so the decision is the only way to tell.
+    /// </summary>
+    public PullRequestChecks WithWaitingOnPeople(IReadOnlySet<string> names)
+    {
+        bool People(CheckResult c) => c.State == CheckState.Failed && names.Contains(c.Name);
+        return this with { Ci = [.. Ci.Where(c => !People(c))], WaitingOnPeople = [.. WaitingOnPeople, .. Ci.Where(People).Select(c => c.Name)] };
+    }
 
     /// <summary>One line for the report, for example "open; CI 3 passed, 1 pending; waiting on people: Required reviewers".</summary>
     public string Summary()

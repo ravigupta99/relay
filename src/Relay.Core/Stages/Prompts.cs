@@ -192,7 +192,7 @@ internal static class Prompts
         fix it. Do not edit the checks, and do not disable, skip or delete tests. Never revert or undo the task's
         changes to make a check pass. {(canAsk
             ? $"If the failure is not caused by the change (network, missing tool, credentials, or a check that cannot work), change nothing and call {RelayToolbox.AskQuestionsName} describing the blocker."
-            : "If a finding is right and the change truly requires it, change nothing for it and say why, with your evidence, in your final summary: Relay asks a human about these findings itself and shows them your summary.")}
+            : "If something is not for the code to fix (a guard finding the change truly requires, or a check that waits on people, such as labels or approvals, or fails for reasons outside the change), change nothing for it and say why, with your evidence, in your final summary: Relay asks a human about it itself and shows them your summary.")}
         Commit the fix locally. {(canAsk ? CommitBeforeAsking : "Do NOT push, merge or open pull requests: Relay publishes after verification.")}
         {DependencyCheckouts(context, target)}{Environment(context)}
 

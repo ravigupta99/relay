@@ -84,7 +84,8 @@ public sealed class WrapUpStage : IStage
 
         try
         {
-            var checks = await host.ReadAsync(context.Commands, record.PullRequest, context.TempDirectory, context.LogsDirectory, cancellationToken).ConfigureAwait(false);
+            var checks = (await host.ReadAsync(context.Commands, record.PullRequest, context.TempDirectory, context.LogsDirectory, cancellationToken).ConfigureAwait(false))
+                .WithWaitingOnPeople(CiStage.DecidedWaitingOnPeople(context, record));
             record.PullRequestState = checks.Summary();
         }
         catch (Exception ex) when (ex is InvalidOperationException or JsonException)

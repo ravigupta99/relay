@@ -79,6 +79,21 @@ public sealed class CodeHostTests
     }
 
     [TestMethod]
+    public void FailingChecksAPersonSaidWaitOnPeople_AreNoLongerCiToFix_WhileOtherFailuresStay()
+    {
+        // Job names repeat across workflows; the decision covers only the workflow's own job.
+        var checks = CodeHost.GitHub.Parse("""
+            {"state": "OPEN", "headRefOid": "abc123", "statusCheckRollup": [
+              {"__typename": "CheckRun", "workflowName": "ARM API Review", "name": "conclusion", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://x/1"},
+              {"__typename": "CheckRun", "workflowName": "Data-Plane API Review", "name": "conclusion", "status": "COMPLETED", "conclusion": "FAILURE", "detailsUrl": "https://x/2"}
+            ]}
+            """).WithWaitingOnPeople(new HashSet<string> { "ARM API Review / conclusion" });
+
+        CollectionAssert.AreEqual(new[] { "Data-Plane API Review / conclusion" }, checks.Failed.Select(c => c.Name).ToArray());
+        CollectionAssert.AreEqual(new[] { "ARM API Review / conclusion" }, checks.WaitingOnPeople.ToArray());
+    }
+
+    [TestMethod]
     public void AzureDevOpsPolicies_BlockingBuildsAreCi_TheRestWaitsOnPeople()
     {
         var checks = CodeHost.AzureDevOps.Parse("""{"status": "active"}""", """
