@@ -90,7 +90,9 @@ internal sealed class RelayToolbox
                 Relay clones each target, gives it its own branch, worktree and agent, runs its checks, has it reviewed,
                 pushes it and opens a draft pull request for people to review. Relay runs each check command as-is with
                 {Shell} in the target checkout, so write it for that shell. Prefer the repository's own build and test
-                commands; for criteria tests cannot cover, write a short deterministic check. Read how each repository
+                commands; for criteria tests cannot cover, write a short deterministic check. Every target needs at least
+                one check that proves the work is done (failsBeforeWork: true): it fails on the unchanged code, which
+                Relay confirms by running it there. Read how each repository
                 takes contributions (CONTRIBUTING, README, its agent guidance) and set contribution and
                 contributionSource from it. Relay checks every field before it clones and again against the checkout,
                 and gives you anything wrong to correct.
@@ -311,7 +313,7 @@ internal sealed class RelayToolbox
         [property: Description("Open decisions: short answer options, the recommendation first.")] string[]? Options = null);
 
     internal sealed record ProposedTarget(
-        [property: Description("Short name, for example 'api' or 'net'.")] string Id,
+        [property: Description("Short name of letters, digits, '-' and '_', for example 'api' or 'net-beta'.")] string Id,
         [property: Description("Clone URL.")] string Repo,
         [property: Description("How the repository's own documentation says to contribute: Branch (a branch in the repository) "
             + "or Fork (a branch in the developer's fork, pull request against the repository). Relay uses a fork anyway "

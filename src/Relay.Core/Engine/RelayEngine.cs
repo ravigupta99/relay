@@ -153,6 +153,18 @@ public sealed class RelayEngine
             return;
         }
 
+        // Until anything is published, the recorded plan meets Relay's plan checks as they are now, or goes back to the
+        // planner before anything else runs on it: Relay may have gained a check since the plan was accepted. A published
+        // plan is not reopened for a rule it predates, which would rebuild work people are already reviewing. A run
+        // stopped before the planner took the revision already has it.
+        if (run.State.Writes.Count == 0 && run.State.PlannedTargets.Count > 0 && Stages.PlanChecks.Fields(run.State.PlannedTargets) is { Count: > 0 } problems
+            && Stages.Prompts.PlanCheckProblems(problems) is var revision && !run.State.PlanRevisions.Contains(revision))
+        {
+            run.State.PlanRevisions.Add(revision);
+            run.Store.Save(run.State);
+            _log($"The recorded plan fails {problems.Count} of Relay's plan checks; it goes back to the planner.");
+        }
+
         while (true)
         {
             if (await UnderstandAsync(run).ConfigureAwait(false) == Outcome.Stopped)

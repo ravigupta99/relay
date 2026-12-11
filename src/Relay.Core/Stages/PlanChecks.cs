@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Relay.Core.Agents;
 using Relay.Core.Connectors;
 using Relay.Core.Engine;
@@ -11,10 +12,22 @@ namespace Relay.Core.Stages;
 /// repository URL or base branch costs one planner turn instead of a failed clone, and a contribution model is always
 /// grounded in a file the repository has.
 /// </summary>
-internal static class PlanChecks
+internal static partial class PlanChecks
 {
     /// <summary>Checks that need only the proposal and the remote: complete fields, and every repository and base branch reachable.</summary>
     public static async Task<List<string>> ProposalAsync(StageContext context, IReadOnlyList<TargetDefinition> targets, CancellationToken cancellationToken)
+    {
+        var problems = Fields(targets);
+        var reachable = await Task.WhenAll(targets.Select(t => RemoteProblemAsync(context, t, cancellationToken))).ConfigureAwait(false);
+        problems.AddRange(reachable.OfType<string>());
+        return problems;
+    }
+
+    /// <summary>
+    /// Checks on the proposal alone, with no clone or network. The engine also runs them on the recorded plan at the
+    /// start of every 'relay run', so a plan accepted before Relay gained a check is held to it before anything ships.
+    /// </summary>
+    public static List<string> Fields(IReadOnlyList<TargetDefinition> targets)
     {
         var problems = new List<string>();
         var ids = targets.Select(t => t.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -22,9 +35,22 @@ internal static class PlanChecks
         problems.AddRange(duplicates.Select(id => $"{id}: two targets have this id; give each its own."));
         foreach (var target in targets)
         {
+            if (!TargetId().IsMatch(target.Id))
+            {
+                problems.Add($"{target.Id}: use only letters, digits, '-' and '_' in a target id; it names the target's branch and folder.");
+            }
+
             if (target.Checks.Count == 0)
             {
                 problems.Add($"{target.Id}: give at least one check: the repository's build and the tests the change affects.");
+            }
+            else if (!target.Checks.Any(c => c.FailsBeforeWork))
+            {
+                // Checks that pass before the work only show nothing broke; without one that fails until the work is
+                // done, a target that did nothing, or did the wrong thing, still passes verification.
+                problems.Add($"{target.Id}: give at least one check that proves the work is done: one that fails on the unchanged code "
+                    + "and passes only once the change is in (failsBeforeWork: true), such as a new or updated test, or a deterministic check of "
+                    + "the acceptance criteria (a version, an api-version, a line added or removed). Relay runs it on the unchanged code to confirm it fails there.");
             }
 
             if (target.Paths.Count == 0)
@@ -62,8 +88,6 @@ internal static class PlanChecks
             problems.Add(ex.Message + " Targets cannot depend on each other in a cycle.");
         }
 
-        var reachable = await Task.WhenAll(targets.Select(t => RemoteProblemAsync(context, t, cancellationToken))).ConfigureAwait(false);
-        problems.AddRange(reachable.OfType<string>());
         return problems;
     }
 
@@ -118,4 +142,8 @@ internal static class PlanChecks
 
         return problems;
     }
+
+    /// <summary>A target id names its branch and its folder; CheckBaseline relies on no id containing a '.'.</summary>
+    [GeneratedRegex("^[A-Za-z0-9][A-Za-z0-9_-]*$")]
+    private static partial Regex TargetId();
 }

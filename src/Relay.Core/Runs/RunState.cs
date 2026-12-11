@@ -192,6 +192,9 @@ public sealed class TargetRecord
     /// <summary>Checks that failed on the unchanged code at that baseline, by name, with the path of their full output.</summary>
     public Dictionary<string, string> BaseFailures { get; set; } = [];
 
+    /// <summary>True when a check declared to fail before the work did fail at that baseline, so the checks can show the work is done.</summary>
+    public bool BaselineProves { get; set; }
+
     /// <summary>
     /// The branch holding work done on a base the revised plan no longer uses (ProvisionStage.MoveToPlannedBaseAsync),
     /// named &lt;branch&gt;-previous-&lt;commit&gt;; the implementer reads it and keeps what still applies. Null when there is none.

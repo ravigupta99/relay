@@ -349,14 +349,14 @@ public sealed class EndToEndTests
         var (config, taskFile, remote) = await ArrangeAsync();
         var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
         var app = Target("app", remote, check);
-        app.Checks.Single().FailsBeforeWork = false;   // declared as a regression check, but it fails before any work
+        app.Checks.Add(new Check { Name = "regression", Command = check });   // declared as a regression check, but it fails before any work
         var agent = new ScriptedAgent(remote, targets: [app]);
 
         var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "verify");
 
         Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
         var replans = agent.Requests.Where(r => r.Label == "plan").Select(r => r.Prompt).ToList();
-        Assert.IsTrue(replans.Any(p => p.Contains("'check' already fails on the unchanged code", StringComparison.Ordinal)), "the planner is told");
+        Assert.IsTrue(replans.Any(p => p.Contains("'regression' already fails on the unchanged code", StringComparison.Ordinal)), "the planner is told");
         Assert.AreEqual(1, agent.Labels.Count(l => l == "implement:app"), "a plan that keeps the check after being told goes on: no loop");
         StringAssert.Contains(agent.LastPrompt["implement:app"], "fails on the unchanged code too", "the implementer knows the failure predates the work");
     }
@@ -426,7 +426,7 @@ public sealed class EndToEndTests
         var (config, taskFile, remote) = await ArrangeAsync();
         var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
         var revised = Target("app", remote, check);
-        revised.Checks.Single().FailsBeforeWork = false;   // the revision declares it a regression check, but it fails before any work
+        revised.Checks.Add(new Check { Name = "regression", Command = check });   // the revision declares it a regression check, but it fails before any work
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
             ("implement:app", 1) => (await Write(Path.Combine(request.WorkingDirectory, "hello.txt"))) with { PlanProblem = "the check is mislabelled" },
@@ -437,17 +437,51 @@ public sealed class EndToEndTests
         var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "verify");
 
         Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
-        Assert.IsTrue(agent.Requests.Where(r => r.Label == "plan").Any(r => r.Prompt.Contains("'check' already fails on the unchanged code", StringComparison.Ordinal)),
+        Assert.IsTrue(agent.Requests.Where(r => r.Label == "plan").Any(r => r.Prompt.Contains("'regression' already fails on the unchanged code", StringComparison.Ordinal)),
             "the revised check is baselined although the target already has work");
         var target = state.Targets.Single();
         Assert.IsTrue(File.Exists(Path.Combine(target.Checkout!, "hello.txt")), "the work in the checkout is untouched");
-        Assert.IsFalse(Directory.Exists(target.Checkout + "-base"), "the temporary worktree is removed");
+        Assert.IsFalse(Directory.Exists(target.Checkout + ".base"), "the temporary worktree is removed");
 
         static async Task<AgentResult> Plan(AgentRequest request, TargetDefinition target)
         {
             await File.WriteAllTextAsync(Path.Combine(request.WorkingDirectory, "plan.md"), "# Plan\n");
             return Reply("planned") with { ProposedTargets = [target] };
         }
+    }
+
+    [TestMethod]
+    public async Task ProvingCheckThatPassesOnTheUnchangedCode_KeptByThePlanner_GoesToAPersonOnce()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var agent = new ScriptedAgent(remote, targets: [Target("app", remote, "exit 0")]);
+
+        var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "verify");
+
+        Assert.AreEqual(RunStatus.Paused, state.Status, state.Message);
+        Assert.AreEqual(1, state.Decisions.Count(d => d.Key?.StartsWith("baseline:app:", StringComparison.Ordinal) == true), "asked once for this base and these checks");
+        StringAssert.Contains(agent.LastPrompt["plan"], "No check of 'app' shows the work is done", "the person's answer reaches the planner");
+    }
+
+    [TestMethod]
+    public async Task RecordedPlanWithoutAProvingCheck_GoesBackToThePlannerOnTheNextRun()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var agent = new ScriptedAgent(remote);
+        var first = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "plan");
+        Assert.AreEqual(RunStatus.Paused, first.Status, first.Message);
+
+        // A plan accepted before Relay required a proving check.
+        var store = new RunStore(Path.Combine(_root, "artifacts"));
+        var recorded = store.TryLoad(first.RunId)!;
+        recorded.PlannedTargets.Single().Checks.Single().FailsBeforeWork = false;
+        store.Save(recorded);
+
+        var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "plan");
+
+        Assert.AreEqual(RunStatus.Paused, second.Status, second.Message);
+        StringAssert.Contains(agent.LastPrompt["plan"], "give at least one check that proves the work is done");
+        Assert.IsTrue(second.PlannedTargets.Single().Checks.Single().FailsBeforeWork, "the revised plan replaces the recorded one");
     }
 
     [TestMethod]

@@ -51,7 +51,13 @@ public sealed class ImplementStage : IStage
             }
 
             context.Save();
-            return StageResult.SendBack($"{baseline.Count} target(s) have checks that already fail on the unchanged code; the plan goes back to Understand");
+            return StageResult.SendBack($"{baseline.Count} target(s) have checks that do not behave on the unchanged code as declared; the plan goes back to Understand");
+        }
+
+        if (context.PendingTargets(Id).Count(p => CheckBaseline.AskWhenUnproven(context, p.Target, p.Record)) is var unproven and > 0)
+        {
+            context.Save();
+            throw new AwaitingAnswersException($"[{Id}] {unproven} target(s) have no check that shows the work is done; a person decides.");
         }
 
         using var slots = new SemaphoreSlim(Math.Max(1, context.Config.Limits.MaxParallelTargets));

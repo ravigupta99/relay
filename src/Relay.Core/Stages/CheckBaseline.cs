@@ -34,7 +34,9 @@ internal static class CheckBaseline
         // edits or commits there.
         var atBase = await git.HeadAsync(record.Checkout, target.Id).ConfigureAwait(false) == record.BaseCommit
             && await git.IsCleanAsync(record.Checkout, target.Id).ConfigureAwait(false);
-        var root = atBase ? record.Checkout : record.Checkout + "-base";
+        // Beside the checkout, so checks that reach sibling targets by relative path still find them; no target id contains a
+        // '.' (PlanChecks), so this folder is never another target's checkout.
+        var root = atBase ? record.Checkout : record.Checkout + ".base";
         if (!atBase)
         {
             await git.RemoveWorktreeForcedAsync(record.Source, root, target.Id).ConfigureAwait(false);
@@ -43,6 +45,7 @@ internal static class CheckBaseline
 
         var failures = new Dictionary<string, string>(StringComparer.Ordinal);
         var mismatches = new List<string>();
+        var proves = false;
         try
         {
             foreach (var check in target.Checks)
@@ -66,6 +69,8 @@ internal static class CheckBaseline
                 {
                     failures[check.Name] = log;
                 }
+
+                proves |= !passed && check.FailsBeforeWork;
 
                 if (passed == check.FailsBeforeWork)
                 {
@@ -92,6 +97,7 @@ internal static class CheckBaseline
         {
             record.BaselineKey = key;
             record.BaseFailures = failures;
+            record.BaselineProves = proves;
         }
 
         context.Save();
@@ -104,6 +110,40 @@ internal static class CheckBaseline
         return $"Relay ran the checks of target '{target.Id}' on the unchanged code (base {record.BaseCommit[..8]}), and these do not behave as "
             + "the plan declares: " + string.Join("; ", mismatches) + ". For each, fix the check, correct what it declares (failsBeforeWork), "
             + "or plan the work that makes it pass, and say which in the plan.";
+    }
+
+    /// <summary>
+    /// When the planner, told that none of a target's checks fails on the unchanged code, kept them, a person decides,
+    /// once for this base and these checks: going on would let a target that did nothing pass verification. The answer
+    /// goes to the planner (<see cref="Question.ChangesPlan"/>). Returns true when it asked.
+    /// </summary>
+    public static bool AskWhenUnproven(StageContext context, TargetDefinition target, TargetRecord record)
+    {
+        var key = Key(record, target);
+        var decisionKey = $"baseline:{target.Id}:{key}";
+        lock (context.State)
+        {
+            if (record.BaselineKey != key || record.BaselineProves || context.State.Decisions.Any(d => d.Key == decisionKey))
+            {
+                return false;
+            }
+
+            var proving = string.Join(", ", target.Checks.Where(c => c.FailsBeforeWork).Select(c => $"'{c.Name}'"));
+            context.State.OpenQuestions.Add(new Question
+            {
+                Stage = context.Stage.Id,
+                Target = target.Id,
+                Key = decisionKey,
+                Text = $"No check of '{target.Id}' shows the work is done: {proving} pass on the unchanged code, and the planner kept them "
+                    + "after Relay told it. How should the plan prove the work?",
+                Why = "Without a check that fails until the work is done, verification passes even if the target does nothing or the wrong thing.",
+                Recommendation = "Add a check that fails until the work is done: a new or updated test, or a deterministic check of the acceptance criteria.",
+                Options = ["Add a check that fails until the work is done", "Go on without one (for example, the work is already upstream)"],
+                ChangesPlan = true,
+            });
+        }
+
+        return true;
     }
 
     /// <summary>
