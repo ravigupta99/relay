@@ -87,6 +87,7 @@ public sealed class CiStage : IStage
                 {
                     record.Steps[Id] = StepStatus.Succeeded;
                     record.Status = StepStatus.Succeeded;
+                    record.Note = null;
                     context.Save();
                 }
 
