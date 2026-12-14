@@ -244,6 +244,7 @@ Clarify, plan and provision depend on each other: the questions worth asking com
 
 | Phase | Scope | Detail |
 |---|---|---|
-| 1 | Core engine, a real work item end to end, eval vs plain Copilot CLI | Backlog P0–P1 |
-| 2 | Own skills pack, ADO CI loop, dev deploy, watcher, durable runner, packaging | Backlog P2 |
-| 3 | Team platform: cloud runner, telemetry, dashboard | Backlog P3 |
+| 1 | Core engine, a real task end to end (done: the pilot) | Backlog Done |
+| 2 | Structural foundations first: a baseline of today's engine, the execution substrate, one design for the shared contracts, budgets, then the run's life past publish and unattended, a structured plan, work units and fan-out, campaigns of stacked slices, and where Relay's state lives | Backlog "Order of work", F0 to F8 |
+| 3 | Features on that structure: repository guidance, full context, live ADO writes, eval vs plain Copilot CLI, PR descriptions, then the skills pack, review depth, deploy and the rest | Backlog P0 to P2 |
+| 4 | Team platform: telemetry, dashboard, eval as a release gate | Backlog P3 |
