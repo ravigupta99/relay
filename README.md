@@ -44,7 +44,7 @@ agent:
   mcp_servers:
     Microsoft-Docs: { url: https://learn.microsoft.com/api/mcp }
     ado: { command: npx, args: [-y, "@azure-devops/mcp@2.11.0", contoso, --authentication, azcli] }
-    enghub: { command: enghub-mcp, args: [start], read_only: true }   # its read tools do not declare themselves read-only
+    docs: { command: docs-mcp, args: [start], read_only: true }   # its read tools do not declare themselves read-only
 ```
 
 Agents only read through these servers: no agent may change a code host or tracker. Relay itself pushes and opens or updates the draft pull request, after the checks and both reviews pass.

@@ -32,16 +32,16 @@ public sealed class CodeHostTests
     [TestMethod]
     public void Links_RelayFollowsItself_AreRecognizedByShape_OnEitherAzureDevOpsHostName()
     {
-        var links = Links.InText("See [the item](https://dev.azure.com/msazure/One/_workitems/edit/40868157), "
-            + "https://msazure.visualstudio.com/One/_workitems/edit/12/. And https://github.com/Azure/azure-sdk-for-net/issues/9.");
+        var links = Links.InText("See [the item](https://dev.azure.com/contoso/Orders/_workitems/edit/4321), "
+            + "https://contoso.visualstudio.com/Orders/_workitems/edit/12/. And https://github.com/Azure/azure-sdk-for-net/issues/9.");
         CollectionAssert.AreEqual(new[]
         {
-            "https://dev.azure.com/msazure/One/_workitems/edit/40868157",
-            "https://msazure.visualstudio.com/One/_workitems/edit/12/",
+            "https://dev.azure.com/contoso/Orders/_workitems/edit/4321",
+            "https://contoso.visualstudio.com/Orders/_workitems/edit/12/",
             "https://github.com/Azure/azure-sdk-for-net/issues/9",
         }, links.ToList(), "markdown brackets and trailing punctuation are not part of a link");
-        Assert.AreEqual(new WorkItemRef("msazure", "40868157"), Links.WorkItem(links[0]));
-        Assert.AreEqual(new WorkItemRef("msazure", "12"), Links.WorkItem(links[1]));
+        Assert.AreEqual(new WorkItemRef("contoso", "4321"), Links.WorkItem(links[0]));
+        Assert.AreEqual(new WorkItemRef("contoso", "12"), Links.WorkItem(links[1]));
         Assert.IsNull(Links.WorkItem(links[2]));
         Assert.AreEqual(new GitHubItem("Azure", "azure-sdk-for-net", false, "9"), Links.GitHubIssueOrPullRequest(links[2]));
 

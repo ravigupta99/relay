@@ -55,7 +55,7 @@ internal static partial class PlanChecks
 
             if (target.Paths.Count == 0)
             {
-                problems.Add($"{target.Id}: give the paths the change may touch (globs relative to the checkout, for example 'sdk/advisor/**').");
+                problems.Add($"{target.Id}: give the paths the change may touch (globs relative to the checkout, for example 'src/orders/**').");
             }
 
             if (string.IsNullOrWhiteSpace(target.ContributionSource))

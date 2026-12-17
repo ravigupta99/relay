@@ -120,7 +120,7 @@ public sealed class McpServer
 
     /// <summary>
     /// Every tool of this server only reads, so agents may call it. Set it for servers whose tools do not declare
-    /// themselves read-only (for example Engineering Hub); otherwise agents may call only the tools that do.
+    /// themselves read-only (some internal documentation servers); otherwise agents may call only the tools that do.
     /// </summary>
     public bool ReadOnly { get; set; }
 }

@@ -41,7 +41,7 @@ public sealed class TargetDefinition
     public bool PullRequest { get; set; } = true;
 
     /// <summary>
-    /// Where the change may touch files: globs relative to the checkout (<c>sdk/advisor/**</c>, <c>eng/x.json</c>).
+    /// Where the change may touch files: globs relative to the checkout (<c>src/orders/**</c>, <c>eng/x.json</c>).
     /// Verification fails when the change touches a file outside them (docs/DESIGN.md, "Change guards").
     /// </summary>
     public List<string> Paths { get; set; } = [];

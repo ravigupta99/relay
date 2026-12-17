@@ -320,7 +320,7 @@ internal sealed class RelayToolbox
             + "when the developer cannot push to the repository. Azure DevOps repositories take Branch only.")] Contribution Contribution,
         [property: Description("Path in the checkout of the file that states the contribution model (for example CONTRIBUTING.md), "
             + "or 'none' when the repository documents none.")] string ContributionSource,
-        [property: Description("Globs relative to the checkout for every file the change may touch (for example 'sdk/advisor/**'). "
+        [property: Description("Globs relative to the checkout for every file the change may touch (for example 'src/orders/**'). "
             + "Name a lockfile or package-manager config (package-lock.json, nuget.config, global.json) exactly when the plan changes it.")] string[] Paths,
         [property: Description("Commands that must exit 0 in the checkout before the work can be published; at least one.")] ProposedCheck[] Checks,
         [property: Description("Branch to start from; the repository's default branch when omitted.")] string? BaseBranch = null,
