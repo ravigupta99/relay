@@ -236,8 +236,8 @@ internal static class Prompts
 
         1. Read those items. Find the references they and the task file make that bear on the work: documentation and
            wiki pages, specifications, linked work items, issues or pull requests, a parent item.
-        2. Fetch those, read-only: through the MCP servers you have (Azure DevOps, GitHub, Microsoft Learn, Engineering
-           Hub and others), the az and gh CLIs, or a web fetch. Fetch also any link Relay could not (listed above with
+        2. Fetch those, read-only: through the MCP servers you have (Azure DevOps, GitHub, Microsoft Learn, internal
+           documentation and others), the az and gh CLIs, or a web fetch. Fetch also any link Relay could not (listed above with
            its error), your way.
         3. Write {context.IntakeNotesFile} with these sections:
            - "## Further sources": per source you fetched, its link, how you fetched it, and its content as fetched
