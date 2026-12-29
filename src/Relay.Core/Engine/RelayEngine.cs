@@ -89,10 +89,16 @@ public sealed class RelayEngine
         var tempDirectory = TempDirectory(_config, runId);
         var policy = new PolicyEngine(_config.Policies);
         var commands = new CommandRunner(tempDirectory);
+        using var budget = new Budget(state, _config.Limits, _agent, () => { lock (state) { store.Save(state); } });
         try
         {
             var enabled = _stages.Select(s => _config.Stages.GetValueOrDefault(s.Id)).OfType<StageDefinition>().Where(d => d.Enabled).ToList();
-            await RunPhasesAsync(new RunScope(state, options, store, runDirectory, tempDirectory, policy, commands, enabled, cancellationToken)).ConfigureAwait(false);
+            await RunPhasesAsync(new RunScope(state, options, store, runDirectory, tempDirectory, policy, commands, budget, enabled, cancellationToken)).ConfigureAwait(false);
+            return state;
+        }
+        catch (BudgetSpentException ex)
+        {
+            Stop(state, RunStatus.Failed, ex.Message);
             return state;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -127,7 +133,7 @@ public sealed class RelayEngine
 
     /// <summary>What every step of one invocation shares.</summary>
     private sealed record RunScope(RunState State, RunOptions Options, RunStore Store, string RunDirectory, string TempDirectory,
-        PolicyEngine Policy, CommandRunner Commands, IReadOnlyList<StageDefinition> Enabled, CancellationToken CancellationToken);
+        PolicyEngine Policy, CommandRunner Commands, Budget Budget, IReadOnlyList<StageDefinition> Enabled, CancellationToken CancellationToken);
 
     /// <summary>How a step ended, as far as the phase flow is concerned.</summary>
     private enum Outcome
@@ -288,7 +294,7 @@ public sealed class RelayEngine
             context = new StageContext
             {
                 Config = _config, State = state, Store = run.Store, RunDirectory = run.RunDirectory, TempDirectory = run.TempDirectory,
-                Policy = run.Policy, Agent = _agent, Commands = run.Commands, Targets = state.PlannedTargets,
+                Policy = run.Policy, Budget = run.Budget, Commands = run.Commands, Targets = state.PlannedTargets,
                 Pipeline = run.Enabled, Stage = definition, Log = _log,
             };
 
@@ -417,7 +423,7 @@ public sealed class RelayEngine
         {
             result = StageResult.SendBack(ex.Message);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not (OperationCanceledException or BudgetSpentException))
         {
             result = StageResult.Fail(ex.Message);
         }
@@ -557,6 +563,8 @@ public sealed class RelayEngine
             throw new InvalidOperationException(
                 $"{string.Join(", ", required)} cannot be disabled: only {string.Join(", ", Phases.Optional)} can.");
         }
+
+        Budget.Validate(_config.Limits, _agent);
     }
 
     private IEnumerable<string> EnabledStageIds() =>

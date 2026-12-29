@@ -49,7 +49,7 @@ public sealed class PlanStage : IStage
         for (int groundings = 0, corrections = 0; ;)
         {
             var seen = context.State.Targets.Where(r => r.Checkout is not null).Select(r => r.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var result = await context.Agent.RunAsync(new AgentRequest
+            var result = await context.RunAgentAsync(new AgentRequest
             {
                 Label = "plan",
                 Prompt = Prompts.Plan(context, revise),

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using Microsoft.Copilot;
 using Microsoft.Copilot.Rpc;
@@ -13,7 +12,7 @@ namespace Relay.Core.Agents;
 /// Runs agent tasks with the Microsoft Copilot SDK, the same runtime as Copilot CLI, in-process. This is the only
 /// file that uses the SDK. Each task gets its own session in the target checkout with Relay's own Copilot profile
 /// (plugins installed by 'relay init') and the MCP servers in relay.yaml, and every tool call passes through <see cref="Decide"/>, where Relay's
-/// policy is enforced. The SDK also reports tokens and credits per call, which feed the run report.
+/// policy is enforced. The SDK also reports tokens and AI credits as they accrue, which Relay's budget counts.
 /// </summary>
 public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
 {
@@ -30,16 +29,16 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
         _configDirectory = configDirectory;
     }
 
-    public async Task<AgentResult> RunAsync(AgentRequest request, CancellationToken cancellationToken = default)
+    public string CostUnit => "ai_credits";
+
+    public async Task<AgentResult> RunAsync(AgentRequest request, Action<AgentUsage> onUsage, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(onUsage);
         var client = await GetClientAsync(cancellationToken).ConfigureAwait(false);
         var denied = new List<string>();
         var toolbox = new RelayToolbox();
         var transcript = new Transcript(request.TranscriptFile);
-        var usageGate = new Lock();
-        long inputTokens = 0, outputTokens = 0;
-        double credits = 0;
 
         var options = new CreateSessionOptions
         {
@@ -93,7 +92,6 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
             };
         }
 
-        var watch = Stopwatch.StartNew();
         try
         {
             await using var session = await client.CreateSessionAsync(options, cancellationToken).ConfigureAwait(false);
@@ -116,25 +114,18 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
                         transcript.Append("skills: " + string.Join(", ", (loaded.Data.Skills ?? []).Select(s => s.Enabled ? s.Name : s.Name + " (disabled)")));
                         break;
                     case AssistantUsageEvent usage:
-                        Interlocked.Add(ref inputTokens, (long)(usage.Data.InputTokens ?? 0));
-                        Interlocked.Add(ref outputTokens, (long)(usage.Data.OutputTokens ?? 0));
-                        lock (usageGate) { credits += usage.Data.Cost ?? 0; }
+                        onUsage(new AgentUsage((long)(usage.Data.InputTokens ?? 0), (long)(usage.Data.OutputTokens ?? 0), usage.Data.Cost ?? 0));
                         break;
                 }
             });
 
             var reply = await session.SendAndWaitAsync(request.Prompt, request.Timeout, cancellationToken).ConfigureAwait(false);
-            watch.Stop();
             var final = reply?.Data.Content ?? "";
             await transcript.CompleteAsync(final).ConfigureAwait(false);
             return new AgentResult
             {
                 Completed = reply is not null,
                 FinalMessage = final,
-                Duration = watch.Elapsed,
-                InputTokens = inputTokens,
-                OutputTokens = outputTokens,
-                AiCredits = credits,
                 DeniedActions = denied,
                 Assumptions = toolbox.Assumptions,
                 Questions = toolbox.Questions,
@@ -148,12 +139,10 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
-            watch.Stop();
             await transcript.CompleteAsync("ERROR: " + ex.Message).ConfigureAwait(false);
             return new AgentResult
             {
                 Completed = false,
-                Duration = watch.Elapsed,
                 Error = ex.Message,
                 DeniedActions = denied,
                 Assumptions = toolbox.Assumptions,

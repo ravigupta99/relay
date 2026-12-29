@@ -48,7 +48,8 @@ public sealed class StageContext
     /// <summary>Local scratch folder for this invocation; deleted when it ends.</summary>
     public required string TempDirectory { get; init; }
     public required PolicyEngine Policy { get; init; }
-    public required IAgentRunner Agent { get; init; }
+    /// <summary>Runs agents within the run's budget; stages run agents only through <see cref="RunAgentAsync"/>.</summary>
+    public required Budget Budget { get; init; }
     public required CommandRunner Commands { get; init; }
 
     /// <summary>The repositories the planner chose; empty until the plan step proposes them.</summary>
@@ -71,6 +72,10 @@ public sealed class StageContext
 
     /// <summary>The plan-problem tool, for the agents of steps that can send the run back to Understand.</summary>
     public AgentTools PlanProblemTool => Phases.CanReportPlanProblem(Stage.Id) ? AgentTools.ReportPlanProblem : AgentTools.None;
+
+    /// <summary>Runs one agent call for this stage, counted against the run's budget (<see cref="Engine.Budget"/>).</summary>
+    public Task<AgentResult> RunAgentAsync(AgentRequest request, CancellationToken cancellationToken) =>
+        Budget.RunAsync(request, Stage.Id, cancellationToken);
 
     /// <summary>Saves run.json. Holds the state lock so parallel targets cannot change the state mid-write.</summary>
     public void Save()
@@ -128,7 +133,7 @@ public sealed class StageContext
     }
 
     /// <summary>
-    /// Adds an agent session's time, tokens and assumptions to the stage and run totals. When the agent asked questions,
+    /// Adds an agent session's assumptions to the run (its time and usage are counted as it runs, by <see cref="Engine.Budget"/>). When the agent asked questions,
     /// stores them and throws <see cref="AwaitingAnswersException"/>, so the engine asks a human and reruns the stage.
     /// When it reported the plan wrong, stores that as a plan revision and throws <see cref="PlanProblemException"/>, so
     /// the engine returns to Understand. Stages that work several targets handle both per target (<see cref="TargetOutcomes"/>).
@@ -139,11 +144,6 @@ public sealed class StageContext
         var source = target is null ? Stage.Id : $"{Stage.Id}:{target}";
         lock (State)
         {
-            State.GetOrAddStage(Stage.Id).AgentMilliseconds += (long)result.Duration.TotalMilliseconds;
-            State.Usage.AgentMilliseconds += (long)result.Duration.TotalMilliseconds;
-            State.Usage.InputTokens += result.InputTokens;
-            State.Usage.OutputTokens += result.OutputTokens;
-            State.Usage.AiCredits += result.AiCredits;
             State.Assumptions.AddRange(result.Assumptions.Select(a => $"[{source}] {a}"));
         }
 

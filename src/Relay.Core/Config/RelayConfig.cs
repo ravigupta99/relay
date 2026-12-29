@@ -85,6 +85,18 @@ public sealed class Limits
     public int MaxParallelTargets { get; set; } = 2;
     public int AgentTimeoutMinutes { get; set; } = 60;
     public int MaxCiCycles { get; set; } = 3;
+
+    /// <summary>Agent time a run may spend across all its invocations (time waiting on people does not count).</summary>
+    public double MaxAgentMinutes { get; set; } = 480;
+
+    /// <summary>Optional cost budget, in the unit the agent runner reports (the Copilot runner: ai_credits).</summary>
+    public CostBudget? MaxCost { get; set; }
+}
+
+public sealed class CostBudget
+{
+    public double Amount { get; set; }
+    public string Unit { get; set; } = "";
 }
 
 public sealed class AgentSettings

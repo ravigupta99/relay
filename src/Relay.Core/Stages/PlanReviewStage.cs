@@ -87,7 +87,7 @@ public sealed class PlanReviewStage : IStage
         {
             transcript = Path.Combine(context.LogsDirectory, $"agent-plan-review-{context.State.PlanReviews}-{attempt}.log");
             var before = ReadPlanFiles(context);
-            var result = await context.Agent.RunAsync(new AgentRequest
+            var result = await context.RunAgentAsync(new AgentRequest
             {
                 Label = "plan-review",
                 Prompt = Prompts.PlanReview(context) + (unverified is null ? "" : "\n\n" + Prompts.ReviewUnverified(unverified)),

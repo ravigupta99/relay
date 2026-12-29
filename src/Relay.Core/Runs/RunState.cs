@@ -79,6 +79,9 @@ public sealed class RunState
     /// <summary>Times a Build agent sent the run back to Understand; after two the next report goes to a human.</summary>
     public int PlanProblems { get; set; }
 
+    /// <summary>Every agent call (unit) of the run, with what it spent; a resumed run never reuses an attempt number.</summary>
+    public List<UnitRecord> Units { get; set; } = [];
+
     /// <summary>Messages for people, kept as drafts (shown in the report) unless policy allows sending.</summary>
     public Dictionary<string, string> Drafts { get; set; } = [];
     public UsageTotals Usage { get; set; } = new();
@@ -309,10 +312,30 @@ public sealed class WriteRecord
     public string Detail { get; set; } = "";
 }
 
+/// <summary>What the run spent across invocations, and the budget it ran under (Budget).</summary>
 public sealed class UsageTotals
 {
     public long InputTokens { get; set; }
     public long OutputTokens { get; set; }
-    public double AiCredits { get; set; }
+
+    /// <summary>Cost by unit (for example "ai_credits"); amounts in different units are never added.</summary>
+    public Dictionary<string, double> Cost { get; set; } = [];
     public long AgentMilliseconds { get; set; }
+
+    /// <summary>The budget of the latest invocation, recorded so the report can show what was spent of it.</summary>
+    public double MaxAgentMinutes { get; set; }
+    public CostBudget? MaxCost { get; set; }
+}
+
+/// <summary>One agent call: which step and target (the label), its attempt number, and what it spent.</summary>
+public sealed class UnitRecord
+{
+    public string Label { get; set; } = "";
+    public int Attempt { get; set; }
+    public DateTimeOffset StartedAt { get; set; }
+    public long AgentMilliseconds { get; set; }
+    public long InputTokens { get; set; }
+    public long OutputTokens { get; set; }
+    public double Cost { get; set; }
+    public string CostUnit { get; set; } = "";
 }

@@ -101,7 +101,7 @@ public sealed class VerifyStage : IStage
         string label, string problem, CancellationToken cancellationToken, bool canAsk = true)
     {
         var before = record.HeadCommit!;
-        var result = await context.Agent.RunAsync(new AgentRequest
+        var result = await context.RunAgentAsync(new AgentRequest
         {
             Label = $"{label}:{target.Id}",
             Prompt = Prompts.Fix(context, target, problem, canAsk),

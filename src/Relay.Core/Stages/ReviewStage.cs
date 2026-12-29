@@ -112,7 +112,7 @@ public sealed class ReviewStage : IStage
         // more, told what was denied; a second such pass is no review at all.
         for (var attempt = 0; ; attempt++)
         {
-            result = await context.Agent.RunAsync(new AgentRequest
+            result = await context.RunAgentAsync(new AgentRequest
             {
                 Label = $"review:{target.Id}",
                 Prompt = Prompts.Review(context, target, record, changedFiles) + (unverified is null ? "" : "\n\n" + Prompts.ReviewUnverified(unverified)),

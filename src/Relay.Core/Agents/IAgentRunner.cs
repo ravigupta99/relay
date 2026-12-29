@@ -66,10 +66,6 @@ public sealed record AgentResult
 {
     public bool Completed { get; init; }
     public string FinalMessage { get; init; } = "";
-    public TimeSpan Duration { get; init; }
-    public long InputTokens { get; init; }
-    public long OutputTokens { get; init; }
-    public double AiCredits { get; init; }
     public IReadOnlyList<string> DeniedActions { get; init; } = [];
     public IReadOnlyList<string> Assumptions { get; init; } = [];
 
@@ -112,8 +108,18 @@ public sealed class ReviewVerdict
         : string.Join("\n", Findings.Select(f => f.ToString()));
 }
 
+/// <summary>Usage an agent accrued since its last report; <see cref="Cost"/> is in the runner's <see cref="IAgentRunner.CostUnit"/>.</summary>
+public sealed record AgentUsage(long InputTokens, long OutputTokens, double Cost);
+
 /// <summary>Runs one bounded agent task. The only seam between Relay and an agent harness (Copilot SDK today).</summary>
 public interface IAgentRunner
 {
-    Task<AgentResult> RunAsync(AgentRequest request, CancellationToken cancellationToken = default);
+    /// <summary>The unit the harness reports cost in (for example "ai_credits"), known before anything runs.</summary>
+    string CostUnit { get; }
+
+    /// <summary>
+    /// Runs the task. Usage goes to <paramref name="onUsage"/> as it accrues, not in the result, so what an agent spent is
+    /// counted also when it fails or is cancelled, and the engine can stop it when the run's budget is spent.
+    /// </summary>
+    Task<AgentResult> RunAsync(AgentRequest request, Action<AgentUsage> onUsage, CancellationToken cancellationToken = default);
 }

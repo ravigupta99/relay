@@ -16,6 +16,17 @@ public static class ReportWriter
         Runs.RunStore.Retry(() => File.WriteAllText(Path.Combine(runDirectory, "report.md"), report));
     }
 
+    /// <summary>What was spent of a budget, and by how much it was overshot (cost is counted after it is incurred).</summary>
+    private static string Spent(double spent, double? budget, string unit) =>
+        budget is not > 0 ? Inv($"{spent:0.##} {unit}")
+        : Inv($"{spent:0.##} of {budget:0.##} {unit}") + (spent > budget ? Inv($", {spent - budget:0.##} over") : "");
+
+    /// <summary>Cost per unit, never added across units; the budget shown against its own unit.</summary>
+    private static string Cost(UsageTotals usage) => usage.Cost.Count == 0 && usage.MaxCost is null ? "" : string.Join("<br>",
+        usage.Cost.Keys.Union(usage.MaxCost is null ? [] : [usage.MaxCost.Unit], StringComparer.OrdinalIgnoreCase)
+            .Select(unit => Spent(usage.Cost.GetValueOrDefault(unit),
+                string.Equals(unit, usage.MaxCost?.Unit, StringComparison.OrdinalIgnoreCase) ? usage.MaxCost!.Amount : null, unit)));
+
     public static string Build(RunState state)
     {
         ArgumentNullException.ThrowIfNull(state);
@@ -61,9 +72,9 @@ public static class ReportWriter
         }
 
         sb.AppendLine();
-        sb.AppendLine("| Human time | Agent time | Relay running time | Runs | Tokens in / out | AI credits |");
+        sb.AppendLine("| Human time | Agent time (budget) | Relay running time | Runs | Tokens in / out | Cost (budget) |");
         sb.AppendLine("|---:|---:|---:|---:|---:|---:|");
-        sb.AppendLine(Inv($"| {humanMinutes:0.#} min | {agentMinutes:0.#} min | {activeMinutes:0.#} min | {state.Invocations.Count} | {state.Usage.InputTokens:N0} / {state.Usage.OutputTokens:N0} | {state.Usage.AiCredits:0.##} |"));
+        sb.AppendLine(Inv($"| {humanMinutes:0.#} min | {Spent(agentMinutes, state.Usage.MaxAgentMinutes, "min")} | {activeMinutes:0.#} min | {state.Invocations.Count} | {state.Usage.InputTokens:N0} / {state.Usage.OutputTokens:N0} | {Cost(state.Usage)} |"));
 
         sb.AppendLine().AppendLine("## Flow").AppendLine().AppendLine("```mermaid").Append(Flow(state)).AppendLine("```");
 

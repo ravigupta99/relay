@@ -53,6 +53,10 @@ limits:
   max_parallel_targets: 2
   agent_timeout_minutes: 60
   max_ci_cycles: 3
+  # Agent time a run may spend across all its invocations; Relay stops the run when it is spent.
+  max_agent_minutes: 480
+  # Optional cost budget, in the unit the agent runner reports (Copilot: ai_credits), for example:
+  # max_cost: { amount: 500, unit: ai_credits }
 
 agent:
   # External process skills. 'relay init' installs them into Relay's own Copilot profile (copilot_home) and updates

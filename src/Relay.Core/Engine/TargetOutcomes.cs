@@ -34,7 +34,7 @@ public sealed class TargetOutcomes(StageContext context)
         {
             SendBack(record, "the plan is being revised");
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not (OperationCanceledException or BudgetSpentException))
         {
             Fail(record, ex.Message);
         }

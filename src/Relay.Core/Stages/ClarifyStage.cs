@@ -36,7 +36,7 @@ public sealed class ClarifyStage : IStage
         // One retry: an agent that ends its turn without the map is told what is missing and runs again.
         for (var attempt = 0; ; attempt++)
         {
-            result = await context.Agent.RunAsync(new AgentRequest
+            result = await context.RunAgentAsync(new AgentRequest
             {
                 Label = "clarify",
                 Prompt = Prompts.Clarify(context, firstRound: round == 1) + (missing is null ? "" : "\n\n" + Prompts.ClarifyIncomplete(missing)),

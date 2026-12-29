@@ -131,7 +131,7 @@ public sealed class ImplementStage : IStage
             return fixedIt;
         }
 
-        var result = await context.Agent.RunAsync(new AgentRequest
+        var result = await context.RunAgentAsync(new AgentRequest
         {
             Label = $"implement:{target.Id}",
             Prompt = Prompts.Implement(context, target, record),

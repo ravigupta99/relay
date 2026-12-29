@@ -49,7 +49,7 @@ public sealed class IntakeStage : IStage
 
         File.Delete(context.IntakeNotesFile);
         var transcript = Path.Combine(context.LogsDirectory, "agent-intake.log");
-        var result = await context.Agent.RunAsync(new AgentRequest
+        var result = await context.RunAgentAsync(new AgentRequest
         {
             Label = "intake",
             Prompt = Prompts.Intake(context, task, File.Exists(previous) ? previous : null, planExists),

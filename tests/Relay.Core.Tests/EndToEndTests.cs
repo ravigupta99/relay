@@ -779,6 +779,55 @@ public sealed class EndToEndTests
         Assert.IsTrue(File.Exists(Path.Combine(target.Checkout!, "hello.txt")), "the change is back in the checkout");
         Assert.AreEqual(target.HeadCommit, (await Git(target.Checkout!, "rev-parse", "HEAD")).Output.Trim());
     }
+
+    [TestMethod]
+    public async Task CostBudgetSpentWhileAnAgentRuns_CancelsIt_RecordsWhatItSpent_AndTheNextRunStartsNoAgent()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        config.Limits.MaxCost = new CostBudget { Amount = 150, Unit = "ai_credits" };
+        var agent = new ScriptedAgent(remote) { CostPerCall = 100, Hang = "plan" };
+
+        var first = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
+
+        Assert.AreEqual(RunStatus.Failed, first.Status);
+        StringAssert.Contains(first.Message, "Budget spent: 200 of 150 ai_credits");
+        Assert.AreEqual(100, first.Units.Single(u => u.Label == "plan").Cost, "the cancelled call's spending is counted");
+        StringAssert.Contains(await File.ReadAllTextAsync(Path.Combine(RunDirectory(first), "report.md")), "200 of 150 ai_credits, 50 over");
+
+        var calls = agent.Labels.Count;
+        var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
+
+        Assert.AreEqual(RunStatus.Failed, second.Status);
+        Assert.HasCount(calls, agent.Labels, "the budget holds across invocations: no agent starts");
+    }
+
+    [TestMethod]
+    public async Task AgentTimeBudget_CancelsAnAgentThatRunsPastIt()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        config.Limits.MaxAgentMinutes = 0.02;
+        var agent = new ScriptedAgent(remote) { Hang = "intake" };
+
+        var state = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
+
+        Assert.AreEqual(RunStatus.Failed, state.Status);
+        StringAssert.Contains(state.Message, "agent minutes");
+        Assert.IsGreaterThanOrEqualTo(1200L, state.Units.Single().AgentMilliseconds);
+    }
+
+    [TestMethod]
+    public async Task CostBudgetInAnotherUnitThanTheRunnerReports_IsRefusedBeforeAnythingRuns()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        config.Limits.MaxCost = new CostBudget { Amount = 5, Unit = "usd" };
+        var agent = new ScriptedAgent(remote);
+
+        var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Run(config, taskFile, agent, new ScriptedHuman(answer: true)));
+
+        StringAssert.Contains(error.Message, "ai_credits");
+        Assert.IsEmpty(agent.Labels);
+    }
+
     private static Task<RunState> Run(RelayConfig config, string taskFile, IAgentRunner agent, IHuman human, string? until) =>
         new RelayEngine(config, BuiltInStages.All(), agent, human, _ => { }).RunAsync(new RunOptions { TaskFile = taskFile, UntilStage = until });
     private static Task<RunState> Run(RelayConfig config, string taskFile, IAgentRunner agent, IHuman human) =>
@@ -814,7 +863,7 @@ public sealed class EndToEndTests
             Verdict = new ReviewVerdict { Pass = pass, Findings = problem is null ? [] : [new ReviewFinding(true, "hello.txt:1", problem, null)] },
         };
 
-    private static AgentResult Reply(string text) => new() { Completed = true, FinalMessage = text, Duration = TimeSpan.FromSeconds(1) };
+    private static AgentResult Reply(string text) => new() { Completed = true, FinalMessage = text };
 
     private async Task<(RelayConfig Config, string TaskFile, string Remote)> ArrangeAsync()
     {
@@ -885,7 +934,15 @@ public sealed class EndToEndTests
         public List<AgentRequest> Requests { get; } = [];
         public bool ReviewWasReadOnly { get; private set; }
 
-        public async Task<AgentResult> RunAsync(AgentRequest request, CancellationToken cancellationToken = default)
+        /// <summary>Cost every call reports when it starts.</summary>
+        public double CostPerCall { get; init; }
+
+        /// <summary>A label whose calls never finish on their own: they wait until Relay cancels them.</summary>
+        public string? Hang { get; init; }
+
+        public string CostUnit => "ai_credits";
+
+        public async Task<AgentResult> RunAsync(AgentRequest request, Action<AgentUsage> onUsage, CancellationToken cancellationToken = default)
         {
             int call;
             lock (Labels)
@@ -896,6 +953,12 @@ public sealed class EndToEndTests
                 Requests.Add(request);
                 ReviewWasReadOnly |= request.Label.StartsWith("review:", StringComparison.Ordinal) && request.ReadOnly;
                 call = Labels.Count(l => l == request.Label);
+            }
+
+            onUsage(new AgentUsage(100, 10, CostPerCall));
+            if (request.Label == Hang)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken);
             }
 
             var reply = script is null ? null : await script(request, call);
