@@ -90,7 +90,7 @@ public sealed class EndToEndTests
         Assert.IsTrue(Directory.Exists(target.Source), "the shared clone stays for the next run");
 
         var runDirectory = RunDirectory(second);
-        CollectionAssert.AreEquivalent(new[] { "brief.md", "intake-notes.md", "plan.md", "report.md", "run.json" }, Directory.GetFiles(runDirectory).Select(Path.GetFileName).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "brief.md", "intake-notes.md", "plan.md", "report.md", "run.json", "run.lock" }, Directory.GetFiles(runDirectory).Select(Path.GetFileName).ToArray());
         var report = File.ReadAllText(Path.Combine(runDirectory, "report.md"));
         StringAssert.Contains(report, "## Draft: status-update");
         StringAssert.Contains(report, $"- app: branch {branch} pushed; no pull request", "the status update states what Relay did");
@@ -880,6 +880,30 @@ public sealed class EndToEndTests
         Assert.IsFalse(File.Exists(pushLog), "and git push did not run again");
     }
 
+    [TestMethod]
+    public async Task SecondRelayRunOnARunThatIsRunning_IsRefusedSayingWhichProcessDrivesIt_AndRunsOnceThatProcessEnds()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var hanging = new ScriptedAgent(remote) { Hang = "intake" };
+        using var stop = new CancellationTokenSource();
+        var first = new RelayEngine(config, BuiltInStages.All(), hanging, new ScriptedHuman(answer: true), _ => { })
+            .RunAsync(new RunOptions { TaskFile = taskFile }, stop.Token);
+        for (var wait = 0; wait < 600 && !hanging.Called("intake"); wait++)
+        {
+            await Task.Delay(100);
+        }
+
+        Assert.IsTrue(hanging.Called("intake"), "the first run is inside its intake agent");
+
+        var error = await Assert.ThrowsExactlyAsync<InvalidOperationException>(() => Run(config, taskFile, new ScriptedAgent(remote), new ScriptedHuman(answer: true)));
+
+        StringAssert.Contains(error.Message, $"process {Environment.ProcessId} on {Environment.MachineName}");
+        stop.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => first);
+        var resumed = await Run(config, taskFile, new ScriptedAgent(remote), new ScriptedHuman(answer: true));
+        Assert.AreEqual(RunStatus.Succeeded, resumed.Status, "the lock is released when its holder ends");
+    }
+
     private static Task<RunState> Run(RelayConfig config, string taskFile, IAgentRunner agent, IHuman human, string? until) =>
         new RelayEngine(config, BuiltInStages.All(), agent, human, _ => { }).RunAsync(new RunOptions { TaskFile = taskFile, UntilStage = until });
     private static Task<RunState> Run(RelayConfig config, string taskFile, IAgentRunner agent, IHuman human) =>
@@ -993,6 +1017,14 @@ public sealed class EndToEndTests
         public string? Hang { get; init; }
 
         public string CostUnit => "ai_credits";
+
+        public bool Called(string label)
+        {
+            lock (Labels)
+            {
+                return Labels.Contains(label);
+            }
+        }
 
         public async Task<AgentResult> RunAsync(AgentRequest request, Action<AgentUsage> onUsage, CancellationToken cancellationToken = default)
         {

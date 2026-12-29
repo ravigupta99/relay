@@ -136,7 +136,7 @@ public static class ReportWriter
         }
 
         sb.AppendLine().AppendLine("## Runs").AppendLine();
-        state.Invocations.ForEach(i => sb.AppendLine(Inv($"- {i.StartedAt:yyyy-MM-dd HH:mm} UTC · {((i.EndedAt ?? DateTimeOffset.UtcNow) - i.StartedAt).TotalMinutes:0.#} min · {i.Outcome?.ToString() ?? "running"}")));
+        state.Invocations.ForEach(i => sb.AppendLine(Inv($"- {i.StartedAt:yyyy-MM-dd HH:mm} UTC · {((i.EndedAt ?? DateTimeOffset.UtcNow) - i.StartedAt).TotalMinutes:0.#} min · {i.Outcome?.ToString() ?? (i.EndedAt is null ? "running" : "interrupted")}")));
 
         if (!string.IsNullOrWhiteSpace(state.Brief))
         {

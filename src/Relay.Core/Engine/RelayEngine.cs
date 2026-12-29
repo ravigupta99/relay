@@ -57,6 +57,7 @@ public sealed class RelayEngine
 
         var store = new RunStore(_config.Artifacts);
         var runId = RunStore.RunIdFor(taskFile);
+        using var runLock = store.TryLock(runId) ?? throw new InvalidOperationException(Held(store, runId));
         var state = store.TryLoad(runId);
         if (state is null)
         {
@@ -72,12 +73,17 @@ public sealed class RelayEngine
         {
             _log($"Resuming run {runId} ({state.Stages.Count(s => s.Status == StepStatus.Succeeded)} stage(s) already done)");
 
+            // Holding the lock proves an invocation that never recorded its end (its process was killed) is over: it ended
+            // at its last save, as far as anyone can tell.
+            var lastSave = new DateTimeOffset(File.GetLastWriteTimeUtc(Path.Combine(store.RunDirectory(runId), "run.json")));
+            state.Invocations.Where(i => i.EndedAt is null).ToList().ForEach(i => i.EndedAt = lastSave);
+
             // Every invocation reads the task file and its references afresh; intake sends the run back to planning when
             // what changed affects the plan.
             Reset(state, [Phases.Intake]);
         }
 
-        var invocation = new Invocation { StartedAt = DateTimeOffset.UtcNow };
+        var invocation = new Invocation { StartedAt = DateTimeOffset.UtcNow, Machine = Environment.MachineName, ProcessId = Environment.ProcessId };
         state.Invocations.Add(invocation);
         state.Status = RunStatus.Running;
         state.Message = null;
@@ -128,6 +134,39 @@ public sealed class RelayEngine
                 // The run's outcome stands; the questions are also at the top of report.md.
                 _log($"Could not update {QuestionsFile.Name}: {ex.Message}");
             }
+        }
+    }
+
+    /// <summary>What a run is doing, from the invocation that holds its lock; run.json is not locked, so it can be read.</summary>
+    private static string Held(RunStore store, string runId)
+    {
+        var holder = store.TryLoad(runId)?.Invocations.LastOrDefault(i => i.EndedAt is null);
+        return holder is null || !IsRunning(holder)
+            ? $"{Path.Combine(store.RunDirectory(runId), RunStore.LockFile)} is held: another 'relay run' of this run is starting, or another program "
+                + "(a sync client or antivirus, perhaps) has it open. Run again in a moment."
+            : $"Run {runId} is already running: process {holder.ProcessId} on {holder.Machine}, started {holder.StartedAt:yyyy-MM-dd HH:mm} UTC. "
+                + "One 'relay run' drives a run at a time; wait for it to end, or stop that process.";
+    }
+
+    /// <summary>
+    /// The lock is local, so whoever holds it runs on this machine. An invocation whose process is gone, or whose id a
+    /// later process reuses, does not hold it: its end was just never recorded (it was killed).
+    /// </summary>
+    private static bool IsRunning(Invocation invocation)
+    {
+        if (invocation.Machine != Environment.MachineName)
+        {
+            return false;
+        }
+
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(invocation.ProcessId);
+            return process.StartTime.ToUniversalTime() <= invocation.StartedAt.UtcDateTime;
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            return false;
         }
     }
 

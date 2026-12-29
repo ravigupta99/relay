@@ -45,6 +45,26 @@ public sealed class RunStore
         return File.Exists(path) ? JsonSerializer.Deserialize<RunState>(File.ReadAllText(path), Json) : null;
     }
 
+    /// <summary>
+    /// Opens the run's lock file exclusively, so one process at a time drives a run; null when it is held. The operating
+    /// system releases it when the holder ends, also when it crashes, so a crashed run never blocks the next. A run folder
+    /// synced between machines does not share the lock.
+    /// </summary>
+    public FileStream? TryLock(string runId)
+    {
+        Directory.CreateDirectory(RunDirectory(runId));
+        try
+        {
+            return new FileStream(Path.Combine(RunDirectory(runId), LockFile), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
+    public const string LockFile = "run.lock";
+
     public void Save(RunState state)
     {
         ArgumentNullException.ThrowIfNull(state);

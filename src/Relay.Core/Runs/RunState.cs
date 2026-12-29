@@ -140,6 +140,10 @@ public sealed class Invocation
     public DateTimeOffset StartedAt { get; set; }
     public DateTimeOffset? EndedAt { get; set; }
     public RunStatus? Outcome { get; set; }
+
+    /// <summary>The machine and process of the invocation, to say who holds the run's lock while it runs.</summary>
+    public string Machine { get; set; } = "";
+    public int ProcessId { get; set; }
 }
 
 public sealed class StageRecord

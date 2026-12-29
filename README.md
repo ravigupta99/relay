@@ -55,6 +55,7 @@ Agents only read through these servers: no agent may change a code host or track
 <artifacts>/runs/<run id>/
   report.md   what happened: open questions, status, time, tokens, stages, targets and PR state, decisions, drafts, assumptions
   run.json    the full state; resume reads it, the report is rendered from it
+  run.lock    held by the one `relay run` driving the run; a second one exits saying which process holds it
   questions.md  while the run waits for you: its questions, each with an Answer: line to fill in
   brief.md    the task file plus what Relay and the intake agent fetched for it, as every agent sees it
   sources/    the work items, issues and pull requests the task file links, fetched verbatim by Relay
