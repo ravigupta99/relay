@@ -115,6 +115,7 @@ public sealed class RelayEngine
         }
         finally
         {
+            QuestionsFile.Number(state);
             invocation.EndedAt = DateTimeOffset.UtcNow;
             invocation.Outcome = state.Status;
             if (state.Status == RunStatus.Succeeded)
@@ -172,7 +173,11 @@ public sealed class RelayEngine
 
     /// <summary>What every step of one invocation shares.</summary>
     private sealed record RunScope(RunState State, RunOptions Options, RunStore Store, string RunDirectory, string TempDirectory,
-        PolicyEngine Policy, CommandRunner Commands, Budget Budget, IReadOnlyList<StageDefinition> Enabled, CancellationToken CancellationToken);
+        PolicyEngine Policy, CommandRunner Commands, Budget Budget, IReadOnlyList<StageDefinition> Enabled, CancellationToken CancellationToken)
+    {
+        /// <summary>Answers released a waiting target during this pass of the flow.</summary>
+        public bool Released { get; set; }
+    }
 
     /// <summary>How a step ended, as far as the phase flow is concerned.</summary>
     private enum Outcome
@@ -210,43 +215,62 @@ public sealed class RelayEngine
             _log($"The recorded plan fails {problems.Count} of Relay's plan checks; it goes back to the planner.");
         }
 
-        while (true)
+        // Every pass runs the steps some target still needs, read from the targets' own steps in run.json, so a step the
+        // other targets passed while one waited for answers runs for it once it is released (done targets skip it), also
+        // when an invocation stopped before then. A pass after the first one also refreshes the status update.
+        var pass = 0;
+        do
         {
-            if (await UnderstandAsync(run).ConfigureAwait(false) == Outcome.Stopped)
+            var needed = Phases.TargetSteps.Where(step => run.State.Targets.Any(t => StillNeeds(run, t, step))).ToList();
+            Reset(run.State, pass++ == 0 ? needed : [.. needed, Phases.Wrapup]);
+            run.Released = false;
+            while (true)
             {
-                return;
+                if (await UnderstandAsync(run).ConfigureAwait(false) == Outcome.Stopped)
+                {
+                    return;
+                }
+
+                var planReview = await StepAsync(run, Phases.PlanReviewGate).ConfigureAwait(false);
+                if (planReview == Outcome.Stopped)
+                {
+                    return;
+                }
+
+                if (planReview == Outcome.SentBack)
+                {
+                    continue;
+                }
+
+                var build = await BuildAsync(run).ConfigureAwait(false);
+                if (build == Outcome.Stopped)
+                {
+                    return;
+                }
+
+                if (build == Outcome.Done)
+                {
+                    break;
+                }
             }
 
-            var planReview = await StepAsync(run, Phases.PlanReviewGate).ConfigureAwait(false);
-            if (planReview == Outcome.Stopped)
+            // Ship steps cannot send work back: their agents get no plan-problem tool and the CI fix passes the gate itself.
+            foreach (var id in Phases.Ship.Append(Phases.Wrapup))
             {
-                return;
-            }
-
-            if (planReview == Outcome.SentBack)
-            {
-                continue;
-            }
-
-            var build = await BuildAsync(run).ConfigureAwait(false);
-            if (build == Outcome.Stopped)
-            {
-                return;
-            }
-
-            if (build == Outcome.Done)
-            {
-                break;
+                if (await StepAsync(run, id).ConfigureAwait(false) != Outcome.Done)
+                {
+                    return;
+                }
             }
         }
+        while (run.Released && run.State.Targets.Any(t => !run.State.OpenQuestions.Any(q => q.Target == t.Id)
+            && Phases.TargetSteps.Any(step => StillNeeds(run, t, step))));
 
-        // Ship steps cannot send work back: their agents get no plan-problem tool and the CI fix passes the gate itself.
-        foreach (var id in Phases.Ship.Append(Phases.Wrapup))
+        if (run.State.OpenQuestions.Count > 0)
         {
-            if (await StepAsync(run, id).ConfigureAwait(false) != Outcome.Done)
-            {
-                return;
-            }
+            // The other targets went as far as they can; the run goes on once these are answered.
+            Stop(run.State, RunStatus.AwaitingAnswers, AwaitingAnswersMessage);
+            return;
         }
 
         run.State.Status = RunStatus.Succeeded;
@@ -337,8 +361,10 @@ public sealed class RelayEngine
                 Pipeline = run.Enabled, Stage = definition, Log = _log,
             };
 
-            if (!await AnswerOpenQuestionsAsync(context, run.CancellationToken).ConfigureAwait(false))
+            await AnswerOpenQuestionsAsync(run, context).ConfigureAwait(false);
+            if (state.OpenQuestions.Any(q => q.Target is null))
             {
+                // A question about the run as a whole holds the run; one about a target holds only that target.
                 Stop(state, RunStatus.AwaitingAnswers, AwaitingAnswersMessage);
                 return Outcome.Stopped;
             }
@@ -353,7 +379,7 @@ public sealed class RelayEngine
             var result = await ExecuteAsync(stage, context, record, run.CancellationToken).ConfigureAwait(false);
             // Bounded, in case an agent keeps asking.
             for (var rerun = 0; result.Pause == RunStatus.AwaitingAnswers && rerun < 5
-                && await AnswerOpenQuestionsAsync(context, run.CancellationToken).ConfigureAwait(false); rerun++)
+                && await AnswerOpenQuestionsAsync(run, context).ConfigureAwait(false); rerun++)
             {
                 if (state.PlanRevisions.Count > 0)
                 {
@@ -361,6 +387,14 @@ public sealed class RelayEngine
                 }
 
                 result = await ExecuteAsync(stage, context, record, run.CancellationToken).ConfigureAwait(false);
+            }
+
+            if (result.Pause == RunStatus.AwaitingAnswers && state.OpenQuestions.Count > 0 && state.OpenQuestions.All(q => q.Target is not null))
+            {
+                // Only targets wait: each holds back itself, and the others go on. The step stays pending, so it runs for
+                // them once they are answered.
+                _log($"[{id}] the other targets go on; {result.Summary}");
+                return StopsHere(run, id) ? Outcome.Stopped : Outcome.Done;
             }
 
             if (result.Pause is { } pause)
@@ -391,7 +425,7 @@ public sealed class RelayEngine
     private const string AwaitingAnswersMessage =
         "Waiting for answers: write them in " + QuestionsFile.Name + " in the run folder, then run again (or run again in a terminal to answer there).";
 
-    /// <summary>Pauses the run when <paramref name="id"/> is the step --until names.</summary>
+    /// <summary>Pauses the run when <paramref name="id"/> is the step --until names; it waits for answers when targets' questions are open.</summary>
     private bool StopsHere(RunScope run, string id)
     {
         if (!string.Equals(id, run.Options.UntilStage, StringComparison.OrdinalIgnoreCase))
@@ -399,7 +433,15 @@ public sealed class RelayEngine
             return false;
         }
 
-        Stop(run.State, RunStatus.Paused, $"Stopped after '{id}' as requested; run again to continue.");
+        if (run.State.OpenQuestions.Count > 0)
+        {
+            Stop(run.State, RunStatus.AwaitingAnswers, AwaitingAnswersMessage);
+        }
+        else
+        {
+            Stop(run.State, RunStatus.Paused, $"Stopped after '{id}' as requested; run again to continue.");
+        }
+
         return true;
     }
 
@@ -424,6 +466,14 @@ public sealed class RelayEngine
             target.ReviewRounds = 0;
         }
     }
+
+    /// <summary>
+    /// True when the target has not passed <paramref name="step"/> yet and the step applies to it: it is enabled, and CI
+    /// applies only to a target with a pull request.
+    /// </summary>
+    private static bool StillNeeds(RunScope run, TargetRecord target, string step) =>
+        run.Enabled.Any(s => s.Id == step) && target.Status != StepStatus.Skipped && target.Steps.GetValueOrDefault(step) != StepStatus.Succeeded
+        && (step != Phases.Ci || target.PullRequest is not null);
 
     /// <summary>Marks steps to run again.</summary>
     private static void Reset(RunState state, IEnumerable<string> ids)
@@ -487,67 +537,86 @@ public sealed class RelayEngine
     }
 
     /// <summary>
-    /// Takes the answers to every open question at once, from questions.md when the developer answered them there,
-    /// otherwise from <see cref="IHuman"/>, and records them as decisions. False when nobody answered.
+    /// Takes the answers to open questions: from questions.md by group when the developer answers there (a target's
+    /// questions once all of them are answered, the run's together), otherwise all at once from <see cref="IHuman"/>, and
+    /// records them as decisions. A target whose questions are answered is released: the steps the other targets passed
+    /// meanwhile run for it in the next pass of the flow. True when it took any answer.
     /// </summary>
-    private async Task<bool> AnswerOpenQuestionsAsync(StageContext context, CancellationToken cancellationToken)
+    private async Task<bool> AnswerOpenQuestionsAsync(RunScope run, StageContext context)
     {
         var state = context.State;
         if (state.OpenQuestions.Count == 0)
         {
-            return true;
+            return false;
         }
 
+        QuestionsFile.Number(state);
         var asked = DateTimeOffset.UtcNow;
-        var answers = QuestionsFile.Read(state.OpenQuestions, context.RunDirectory, out var missing);
-        var fromFile = answers is not null;
-        if (answers is null && missing is null && File.Exists(Path.Combine(context.RunDirectory, QuestionsFile.Name)))
+        var answered = QuestionsFile.Read(state.OpenQuestions, context.RunDirectory, out var started)
+            .Select(a => (a.Question, Decision: new Decision { Stage = a.Question.Stage, Question = a.Question.Text, Answer = a.Answer, By = "human" }))
+            .ToList();
+        var fromFile = answered.Count > 0 || started;
+        if (started)
         {
-            // Untouched, or written for other questions: said here, so a file that seems answered is never ignored silently.
-            _log($"{QuestionsFile.Name} holds no answers to the open questions yet.");
+            // The developer is answering in the file, so nothing else (a prompt, accepted recommendations) may decide
+            // those questions or discard what they wrote.
+            _log($"{QuestionsFile.Name} answers some, not all, of a target's questions (or of the run's); Relay takes them once all are answered.");
+        }
+        else if (!fromFile)
+        {
+            if (File.Exists(Path.Combine(context.RunDirectory, QuestionsFile.Name)))
+            {
+                // Said here, so a file that seems answered is never ignored silently.
+                _log($"{QuestionsFile.Name} holds no answers to the open questions yet.");
+            }
+
+            if (await _human.AnswerAsync(state.OpenQuestions, run.CancellationToken).ConfigureAwait(false) is not { } answers)
+            {
+                return false;
+            }
+
+            // One answer per question, in order (the IHuman contract).
+            answered = [.. state.OpenQuestions.Zip(answers)];
         }
 
-        if (missing is not null)
+        if (answered.Count == 0)
         {
-            // Partly answered: the developer is answering in the file, so nothing else (a prompt, accepted
-            // recommendations) may decide the rest or discard what they wrote.
-            _log(missing + "; the run waits for the rest.");
             return false;
         }
 
-        answers ??= await _human.AnswerAsync(state.OpenQuestions, cancellationToken).ConfigureAwait(false);
-        if (answers is null)
-        {
-            return false;
-        }
-
-        // One answer per question, in order (the IHuman contract); key and items tie each decision to what it answers.
-        foreach (var (question, answer) in state.OpenQuestions.Zip(answers))
+        // Key and items tie each decision to what it answers.
+        foreach (var (question, answer) in answered)
         {
             answer.Key = question.Key;
             answer.Items = question.Items;
         }
 
-        state.Decisions.AddRange(answers);
+        state.Decisions.AddRange(answered.Select(a => a.Decision));
 
         // A person decided these, so they revise the plan without using the agents' plan-problem budget.
-        foreach (var (question, answer) in state.OpenQuestions.Zip(answers).Where(qa => qa.First.ChangesPlan))
+        foreach (var (question, answer) in answered.Where(qa => qa.Question.ChangesPlan))
         {
             state.PlanRevisions.Add($"A person answered a question that changes the plan ({question.Stage}{(question.Target is null ? "" : ":" + question.Target)}):\n"
                 + $"{question.Text}\nAnswer: {answer.Answer}");
         }
 
-        if (answers.Any(a => a.By == "human"))
+        if (answered.Any(a => a.Decision.By == "human"))
         {
             state.HumanTouches.Add(new HumanTouch
             {
                 At = DateTimeOffset.UtcNow, Kind = "answers",
-                Detail = fromFile ? $"Answered {answers.Count} question(s) in {QuestionsFile.Name} (time spent not measured)" : $"Answered {answers.Count} question(s)",
+                Detail = fromFile ? $"Answered {answered.Count} question(s) in {QuestionsFile.Name} (time spent not measured)" : $"Answered {answered.Count} question(s)",
                 Minutes = fromFile ? 0 : Math.Max(0.5, (DateTimeOffset.UtcNow - asked).TotalMinutes),
             });
         }
 
-        state.OpenQuestions.Clear();
+        foreach (var (question, _) in answered)
+        {
+            state.OpenQuestions.Remove(question);
+        }
+
+        run.Released |= answered.Any(a => a.Question.Target is not null);
+
         context.Save();
         return true;
     }

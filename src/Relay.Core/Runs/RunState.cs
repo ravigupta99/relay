@@ -52,8 +52,14 @@ public sealed class RunState
     public List<WriteRecord> Writes { get; set; } = [];
     public List<string> Assumptions { get; set; } = [];
 
-    /// <summary>Questions waiting for a human. The run stops as AwaitingAnswers until they are answered.</summary>
+    /// <summary>
+    /// Questions waiting for a human. A question about a target holds back only that target; one about the run as a
+    /// whole (Target null) stops the run until it is answered.
+    /// </summary>
     public List<Question> OpenQuestions { get; set; } = [];
+
+    /// <summary>Questions given an id so far; the next one is Q{QuestionsAsked + 1}.</summary>
+    public int QuestionsAsked { get; set; }
 
     /// <summary>Answered questions. Every later agent sees them with the brief.</summary>
     public List<Decision> Decisions { get; set; } = [];
@@ -250,9 +256,11 @@ public enum FindingKind
 /// <summary>A decision an agent needs from a human: what, why it matters, its recommendation, and the choices.</summary>
 public sealed class Question
 {
+    /// <summary>Stable within the run (Q1, Q2, ...): questions.md matches answers to questions by it.</summary>
+    public string Id { get; set; } = "";
     public string Stage { get; set; } = "";
 
-    /// <summary>The target whose agent asked, when the question came from one.</summary>
+    /// <summary>The target whose agent asked, or that Relay asks about; its question holds back only that target.</summary>
     public string? Target { get; set; }
 
     /// <summary>Set when Relay itself asks, so it can find the decision that answers this question.</summary>

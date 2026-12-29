@@ -545,7 +545,7 @@ public sealed class EndToEndTests
     }
 
     [TestMethod]
-    public async Task TargetTheCodeReviewGateSendsBack_IsFixedBeforeItIsReviewedAgain_EvenAfterARestart()
+    public async Task TargetTheCodeReviewGateSendsBack_IsFixedAndReviewedAgain_WhileAnotherTargetWaitsForAnswers()
     {
         var (config, taskFile, remote) = await ArrangeAsync();
         config.Stages["clarify"].Enabled = false;
@@ -563,18 +563,115 @@ public sealed class EndToEndTests
         var first = await Run(config, taskFile, agent, new ScriptedHuman(answer: false));
 
         Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status, first.Message);
-        Assert.AreEqual(StepStatus.Pending, first.Targets.Single(t => t.Id == "a").Steps["implement"], "the gate sent a back to Build");
+        CollectionAssert.Contains(agent.Labels, "review-fix-1:a", "the findings went to a fix agent without waiting for b's answer");
+        Assert.IsLessThan(agent.Labels.LastIndexOf("review:a"), agent.Labels.IndexOf("review-fix-1:a"), "a is fixed before it is reviewed again");
+        Assert.AreEqual(StepStatus.Succeeded, first.Targets.Single(t => t.Id == "a").Steps["publish"], "and is published");
+        Assert.AreNotEqual(StepStatus.Succeeded, first.Targets.Single(t => t.Id == "b").Steps.GetValueOrDefault("publish"));
 
         var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
 
         Assert.AreEqual(RunStatus.Succeeded, second.Status, second.Message);
-        CollectionAssert.Contains(agent.Labels, "review-fix-1:a", "the findings went to a fix agent");
-        Assert.IsLessThan(agent.Labels.LastIndexOf("review:a"), agent.Labels.IndexOf("review-fix-1:a"), "a is fixed before it is reviewed again");
+        Assert.AreEqual(1, agent.Labels.Count(l => l == "review-fix-1:a"), "a is done; only b goes on");
         foreach (var target in second.Targets)
         {
             Assert.IsFalse((await Git(_root, "--git-dir", remote, "cat-file", "-e", $"{target.Branch}:results.txt")).Succeeded,
                 "check output is never committed or published");
         }
+    }
+
+    [TestMethod]
+    public async Task TargetsQuestionAnsweredInQuestionsMd_ReleasesOnlyThatTarget_AndTheOtherKeepsItsQuestionUnderItsId()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        config.Stages["clarify"].Enabled = false;
+        var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("implement:a", 1) => await Task.FromResult(Ask("Greet formally?", "no")),
+            ("implement:b", 1) => Ask("Add a farewell too?", "no"),
+            _ => null,
+        }, targets: [Target("a", remote, check), Target("b", remote, check)]);
+        var nobody = new ScriptedHuman(answer: false);
+
+        var first = await Run(config, taskFile, agent, nobody);
+
+        Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status, first.Message);
+        var file = Path.Combine(RunDirectory(first), QuestionsFile.Name);
+        var a = first.OpenQuestions.Single(q => q.Target == "a").Id;
+        var b = first.OpenQuestions.Single(q => q.Target == "b").Id;
+        AnswerInFile(file, b, "recommended");
+
+        var second = await Run(config, taskFile, agent, nobody);
+
+        Assert.AreEqual(RunStatus.AwaitingAnswers, second.Status, second.Message);
+        Assert.AreEqual(StepStatus.Succeeded, second.Targets.Single(t => t.Id == "b").Steps["publish"], "b's answer released b, which went on to publish");
+        Assert.AreEqual(a, second.OpenQuestions.Single().Id, "a's question stays open under its id");
+        var text = File.ReadAllText(file);
+        StringAssert.Contains(text, $"## Question {a} ");
+        Assert.IsFalse(text.Contains($"## Question {b} ", StringComparison.Ordinal), "b's answered question left the file");
+
+        AnswerInFile(file, a, "Yes, formally.");
+        var third = await Run(config, taskFile, agent, nobody);
+
+        Assert.AreEqual(RunStatus.Succeeded, third.Status, third.Message);
+        StringAssert.Contains(agent.LastPrompt["implement:a"], "Yes, formally.");
+        Assert.IsFalse(File.Exists(file));
+    }
+
+    [TestMethod]
+    public async Task DependencyWaitingForAnswersAtTheCodeReviewGate_HoldsBackItsDependent_UntilItIsAnswered()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        config.Stages["clarify"].Enabled = false;
+        var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("review:api", 1) => await Task.FromResult(Ask("Is the error format final?", "yes")),
+            _ => null,
+        }, targets: [Target("api", remote, check), Target("client", remote, check, "api")]);
+
+        var first = await Run(config, taskFile, agent, new ScriptedHuman(answer: false));
+
+        Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status, first.Message);
+        var client = first.Targets.Single(t => t.Id == "client");
+        Assert.AreEqual(StepStatus.Succeeded, client.Steps["verify"], "verified before its dependency's question was asked");
+        Assert.IsFalse(client.Steps.ContainsKey("review"), "but not reviewed or published while its dependency waits");
+        Assert.IsFalse(client.Steps.ContainsKey("publish"));
+
+        var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
+
+        Assert.AreEqual(RunStatus.Succeeded, second.Status, second.Message);
+        Assert.IsTrue(second.Targets.All(t => t.Steps.GetValueOrDefault("publish") == StepStatus.Succeeded));
+    }
+
+    [TestMethod]
+    public async Task AnswerGivenAfterTheStepThatAsked_StillTakesTheTargetThroughEveryLaterStep_InTheSameRun()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        config.Stages["clarify"].Enabled = false;
+        var check = OperatingSystem.IsWindows() ? "if (!(Test-Path hello.txt)) { exit 1 }" : "test -f hello.txt";
+        var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
+        {
+            ("implement:a", 1) => await Task.FromResult(Ask("Greet formally?", "no")),
+            _ => null,
+        }, targets: [Target("a", remote, check), Target("b", remote, check)]);
+
+        // Declines when implement asks, answers when verify starts: by then b has passed implement.
+        var state = await Run(config, taskFile, agent, new AnswersFromCall(2));
+
+        Assert.AreEqual(RunStatus.Succeeded, state.Status, state.Message);
+        Assert.IsTrue(state.Targets.All(t => t.Steps.GetValueOrDefault("publish") == StepStatus.Succeeded), "a went through verify, review and publish too");
+        Assert.AreEqual(1, agent.Labels.Count(l => l == "implement:b"), "b is not built again");
+    }
+
+    /// <summary>Writes an answer under the question with this id in questions.md, as the developer does.</summary>
+    private static void AnswerInFile(string path, string id, string text)
+    {
+        var lines = File.ReadAllLines(path).ToList();
+        var question = lines.FindIndex(l => l.StartsWith($"## Question {id} ", StringComparison.Ordinal));
+        var answer = lines.FindIndex(question, l => l.StartsWith("Answer:", StringComparison.Ordinal));
+        lines[answer] = "Answer: " + text;
+        File.WriteAllLines(path, lines);
     }
 
     [TestMethod]
@@ -596,6 +693,8 @@ public sealed class EndToEndTests
         Assert.AreEqual("api", first.OpenQuestions.Single().Target);
         CollectionAssert.DoesNotContain(agent.Labels, "clarify", "a disabled stage does not run");
         Assert.AreEqual(StepStatus.Succeeded, first.Targets.Single(t => t.Id == "docs").Steps["implement"], "an independent target finishes");
+        Assert.AreEqual(StepStatus.Succeeded, first.Targets.Single(t => t.Id == "docs").Steps["review"], "and goes on through the code review gate");
+        Assert.IsFalse(first.Targets.Single(t => t.Id == "api").Steps.ContainsKey("verify"), "the target that asked waits for its answer");
         CollectionAssert.DoesNotContain(agent.Labels, "implement:client", "a dependent waits for its dependency's answers");
 
         var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "review");
@@ -1089,6 +1188,15 @@ public sealed class EndToEndTests
 
         public Task<IReadOnlyList<Decision>?> AnswerAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken) =>
             questions.Any(q => q.Stage == stage) ? Task.FromResult<IReadOnlyList<Decision>?>(null) : inner.AnswerAsync(questions, cancellationToken);
+    }
+
+    /// <summary>Nobody answers the first calls; from call <paramref name="first"/> on, every question gets its recommendation.</summary>
+    private sealed class AnswersFromCall(int first) : IHuman
+    {
+        private int _calls;
+
+        public Task<IReadOnlyList<Decision>?> AnswerAsync(IReadOnlyList<Question> questions, CancellationToken cancellationToken) =>
+            ++_calls < first ? Task.FromResult<IReadOnlyList<Decision>?>(null) : new ScriptedHuman(answer: true).AnswerAsync(questions, cancellationToken);
     }
 
     /// <summary>Answers (with the recommendation) only when told to; otherwise behaves like nobody is there.</summary>

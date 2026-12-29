@@ -22,22 +22,27 @@ public sealed class PublishStage : IStage
     {
         ArgumentNullException.ThrowIfNull(context);
         var git = new GitOps(context.Commands, context.LogsDirectory);
+        var outcomes = new TargetOutcomes(context);
         var published = 0;
         foreach (var target in context.ActiveTargets())
         {
             var record = context.State.GetOrAddTarget(target.Id);
-            if (record.Status == StepStatus.Skipped)
+            if (!context.Ready(record, Id))
             {
                 continue;
             }
 
-            await PublishTargetAsync(context, git, target, record, cancellationToken).ConfigureAwait(false);
-            record.Steps["publish"] = StepStatus.Succeeded;
-            context.Save();
-            published++;
+            await outcomes.RunAsync(record, async () =>
+            {
+                await PublishTargetAsync(context, git, target, record, cancellationToken).ConfigureAwait(false);
+                record.Steps[Id] = StepStatus.Succeeded;
+                context.Save();
+                published++;
+                return true;
+            }).ConfigureAwait(false);
         }
 
-        return StageResult.Ok($"{published} target(s) published");
+        return outcomes.Result($"{published} target(s) published", "publishing failed for");
     }
 
     /// <summary>Pushes the target's recorded HeadCommit, which must have passed the checks and the code review gate.</summary>

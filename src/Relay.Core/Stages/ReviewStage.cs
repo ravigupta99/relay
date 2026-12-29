@@ -26,13 +26,6 @@ public sealed class ReviewStage : IStage
         {
             await outcomes.RunAsync(record, async () =>
             {
-                if (Phases.Build.Any(step => record.Steps.GetValueOrDefault(step) != StepStatus.Succeeded))
-                {
-                    // Already sent back (this review was rerun after answers, or the run restarted): Build goes first.
-                    outcomes.SendBack(record, record.Note ?? "Build has not finished");
-                    return true;
-                }
-
                 await VerifyStage.SyncAsync(context, git, target, record).ConfigureAwait(false);
                 if (record.VerifiedCommit != record.HeadCommit)
                 {

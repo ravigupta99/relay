@@ -1,5 +1,5 @@
-using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using Relay.Core.Runs;
 
 namespace Relay.Core.Engine;
@@ -8,21 +8,30 @@ namespace Relay.Core.Engine;
 /// questions.md in the run folder: Relay's open questions as a markdown file the developer answers in place, then runs
 /// 'relay run' on the task file again. Inputs to Relay are markdown files the developer edits (the task file, and this),
 /// so a run waiting for answers needs no terminal: an unattended run, or an agent driving Relay, gets its answers the
-/// same way. The file carries a hash of the questions it was written for, so answers to an earlier set never answer a
-/// later one, and Relay never overwrites a file that still matches (the developer may be halfway through it).
+/// same way. Each question carries its id in its heading, so answers are matched to questions by id: Relay adds new
+/// questions to the file and keeps every answer already written in it. It takes answers by group, a target's questions
+/// once all of that target's are answered (they hold back only that target), the run's own questions together.
 /// </summary>
-public static class QuestionsFile
+public static partial class QuestionsFile
 {
     public const string Name = "questions.md";
 
     /// <summary>An answer that takes the question's recommendation.</summary>
     private const string Recommended = "recommended";
 
-    private const string Marker = "<!-- relay-questions: ";
+    /// <summary>Gives each open question that has none the run's next id.</summary>
+    public static void Number(RunState state)
+    {
+        ArgumentNullException.ThrowIfNull(state);
+        foreach (var question in state.OpenQuestions.Where(q => q.Id.Length == 0))
+        {
+            question.Id = $"Q{++state.QuestionsAsked}";
+        }
+    }
 
     /// <summary>
-    /// Writes the file for the open questions unless it already holds them; deletes it when nothing is open, since the
-    /// answers are then decisions in run.json and the report.
+    /// Writes the file for the open questions, with the answers already written in it for those still open; deletes it
+    /// when nothing is open, since the answers are then decisions in run.json and the report.
     /// </summary>
     public static void Sync(RunState state, string runDirectory)
     {
@@ -34,25 +43,20 @@ public static class QuestionsFile
             return;
         }
 
-        var hash = Hash(state.OpenQuestions);
-        if (File.Exists(path) && RunStore.Retry(() => File.ReadAllText(path)).Contains(Marker + hash, StringComparison.Ordinal))
-        {
-            return;
-        }
-
+        Number(state);
+        var existing = File.Exists(path) ? RunStore.Retry(() => File.ReadAllText(path)) : null;
+        var written = existing is null ? new Dictionary<string, string>() : Answers(existing);
         var text = new StringBuilder("# Questions from Relay\n\n")
             .AppendLine($"Run `{state.RunId}` is waiting for these answers. Write each answer after its \"Answer:\" line (more lines are fine), save this file, then run again:")
             .AppendLine()
             .AppendLine($"    relay run \"{state.TaskFile}\"")
             .AppendLine()
-            .AppendLine($"An empty answer keeps the run waiting. To take Relay's recommendation, write \"{Recommended}\".")
-            .AppendLine()
-            .AppendLine($"{Marker}{hash} -->");
-        for (var i = 0; i < state.OpenQuestions.Count; i++)
+            .AppendLine($"An empty answer keeps its question open. To take Relay's recommendation, write \"{Recommended}\". A question about a target holds back "
+                + "only that target, and Relay takes a target's answers once all of its questions are answered; the run's own questions are taken together.");
+        foreach (var q in state.OpenQuestions)
         {
-            var q = state.OpenQuestions[i];
             // Agent-written text is quoted line by line, so none of its lines can pass for a heading or an answer.
-            text.AppendLine().AppendLine($"## Question {i + 1} ({q.Stage}{(q.Target is null ? "" : ", " + q.Target)})").AppendLine()
+            text.AppendLine().AppendLine($"## Question {q.Id} ({q.Stage}{(q.Target is null ? "" : ", " + q.Target)})").AppendLine()
                 .AppendLine(Quote(q.Text)).AppendLine();
             if (!string.IsNullOrWhiteSpace(q.Why))
             {
@@ -64,71 +68,67 @@ public static class QuestionsFile
                 text.AppendLine($"- Options: {string.Join(" · ", q.Options.Select(OneLine))}");
             }
 
-            text.AppendLine($"- Recommended: {OneLine(q.Recommendation ?? "")}").AppendLine().AppendLine("Answer:");
+            text.AppendLine($"- Recommended: {OneLine(q.Recommendation ?? "")}").AppendLine()
+                .AppendLine(("Answer: " + written.GetValueOrDefault(q.Id, "")).TrimEnd());
         }
 
-        RunStore.Retry(() => File.WriteAllText(path, text.ToString()));
+        var content = text.ToString();
+        if (content != existing)
+        {
+            RunStore.Retry(() => File.WriteAllText(path, content));
+        }
     }
 
     /// <summary>
-    /// The developer's answers, one per open question in order, or null when the file is missing, was written for other
-    /// questions, is untouched, or is partly answered (then <paramref name="missing"/> says which answers are empty). A file that is read is used
-    /// up: it is deleted, so its answers can never answer a question asked again later with the same text.
+    /// The answers the file holds, taken by group: a target's questions once every one of them is answered, the run's own
+    /// questions together. <paramref name="started"/> is true when the file answers some, not all, of a group: the
+    /// developer is answering there, so nothing else (a prompt, accepted recommendations) may decide those questions.
     /// </summary>
-    public static IReadOnlyList<Decision>? Read(IReadOnlyList<Question> questions, string runDirectory, out string? missing)
+    public static IReadOnlyList<(Question Question, string Answer)> Read(IReadOnlyList<Question> open, string runDirectory, out bool started)
     {
-        ArgumentNullException.ThrowIfNull(questions);
-        missing = null;
+        ArgumentNullException.ThrowIfNull(open);
+        started = false;
         var path = Path.Combine(runDirectory, Name);
-        if (questions.Count == 0 || !File.Exists(path))
+        if (open.Count == 0 || !File.Exists(path))
         {
-            return null;
+            return [];
         }
 
-        var lines = RunStore.Retry(() => File.ReadAllLines(path));
-        if (!lines.Any(l => l.Contains(Marker + Hash(questions), StringComparison.Ordinal)))
+        var written = Answers(RunStore.Retry(() => File.ReadAllText(path)));
+        var taken = new List<(Question, string)>();
+        foreach (var group in open.GroupBy(q => q.Target))
         {
-            return null;
+            var answers = group.Select(q => (Question: q, Answer: written.GetValueOrDefault(q.Id, ""))).ToList();
+            if (answers.All(a => a.Answer.Length > 0))
+            {
+                taken.AddRange(answers.Select(a => (a.Question,
+                    a.Answer.Equals(Recommended, StringComparison.OrdinalIgnoreCase) ? a.Question.Recommendation ?? a.Answer : a.Answer)));
+            }
+            else
+            {
+                started |= answers.Any(a => a.Answer.Length > 0);
+            }
         }
 
-        var answers = AnswerBlocks(lines);
-        var empty = Enumerable.Range(0, questions.Count).Where(i => i >= answers.Count || answers[i].Length == 0).Select(i => i + 1).ToList();
-        if (empty.Count == questions.Count)
-        {
-            // Untouched: the developer answers some other way (at the terminal).
-            return null;
-        }
-
-        if (empty.Count > 0)
-        {
-            missing = $"{Name} has no answer for question(s) {string.Join(", ", empty)}";
-            return null;
-        }
-
-        RunStore.Retry(() => File.Delete(path));
-        return [.. questions.Select((q, i) => new Decision
-        {
-            Stage = q.Stage,
-            Question = q.Text,
-            Answer = answers[i].Equals(Recommended, StringComparison.OrdinalIgnoreCase) ? q.Recommendation ?? answers[i] : answers[i],
-            By = "human",
-        })];
+        return taken;
     }
 
-    /// <summary>The text after each "Answer:" up to the next question heading, in question order.</summary>
-    private static List<string> AnswerBlocks(string[] lines)
+    /// <summary>The text after each question's "Answer:" up to the next question heading, by question id.</summary>
+    private static Dictionary<string, string> Answers(string text)
     {
-        var answers = new List<string>();
+        var answers = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? id = null;
         StringBuilder? current = null;
-        foreach (var line in lines)
+        foreach (var line in text.ReplaceLineEndings("\n").Split('\n'))
         {
-            if (line.StartsWith("## Question ", StringComparison.Ordinal))
+            if (Heading().Match(line) is { Success: true } heading)
             {
                 Close();
+                id = heading.Groups["id"].Value;
                 continue;
             }
 
-            if (current is null && line.StartsWith("Answer:", StringComparison.Ordinal))
+            if (id is not null && current is null && line.StartsWith("Answer:", StringComparison.Ordinal))
             {
                 current = new StringBuilder(line["Answer:".Length..].Trim());
             }
@@ -143,18 +143,19 @@ public static class QuestionsFile
 
         void Close()
         {
-            if (current is not null)
+            if (id is not null && current is not null)
             {
-                answers.Add(current.ToString().Trim());
-                current = null;
+                answers[id] = current.ToString().Trim();
             }
+
+            current = null;
         }
     }
+
+    [GeneratedRegex(@"^## Question (?<id>Q\d+) ")]
+    private static partial Regex Heading();
 
     private static string Quote(string text) => string.Join("\n", text.Trim().ReplaceLineEndings("\n").Split('\n').Select(l => "> " + l));
 
     private static string OneLine(string text) => text.ReplaceLineEndings(" ").Trim();
-
-    private static string Hash(IEnumerable<Question> questions) =>
-        Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n\u0000", questions.Select(q => q.Text)))))[..16];
 }

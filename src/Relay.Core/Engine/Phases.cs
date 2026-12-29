@@ -19,9 +19,14 @@ public static class Phases
     /// <summary>The independent rubber-duck reviewer. Findings send a target back to <see cref="Build"/>.</summary>
     public const string CodeReviewGate = "review";
 
-    public static readonly string[] Ship = ["publish", "ci"];
+    public const string Ci = "ci";
+
+    public static readonly string[] Ship = ["publish", Ci];
 
     public const string Wrapup = "wrapup";
+
+    /// <summary>The steps each target passes on its own, in order; a target runs one only after passing those before it.</summary>
+    public static readonly string[] TargetSteps = ["provision", .. Build, CodeReviewGate, .. Ship];
 
     /// <summary>
     /// The only steps config may disable. Every other step feeds a later one (the gates review what Build verified,

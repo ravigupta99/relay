@@ -30,8 +30,7 @@ public sealed class CiStage : IStage
         {
             var record = context.State.GetOrAddTarget(target.Id);
             var host = CodeHost.For(target.Repo);
-            if (record.Steps.GetValueOrDefault("publish") != StepStatus.Succeeded || record.PullRequest is null || host is null
-                || record.Steps.GetValueOrDefault(Id) == StepStatus.Succeeded)
+            if (!context.Ready(record, Id) || record.PullRequest is null || host is null || record.Steps.GetValueOrDefault(Id) == StepStatus.Succeeded)
             {
                 continue;
             }

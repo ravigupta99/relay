@@ -62,18 +62,19 @@ public sealed class TargetOutcomes(StageContext context)
     }
 
     /// <summary>
-    /// Fails the stage when a target failed (naming each with its note); otherwise pauses it when a target waits for
-    /// answers; otherwise sends it back when a target was sent back; otherwise succeeds.
+    /// Fails the stage when a target failed (naming each with its note); otherwise sends it back when a target was sent
+    /// back, so its rework starts now; otherwise pauses it when a target waits (the engine lets the other targets go on
+    /// when only targets' questions are open); otherwise succeeds.
     /// </summary>
     public StageResult Result(string summary, string failure, params string[] evidence)
     {
         lock (_gate)
         {
-            var waiting = _waiting.Count == 0 ? "" : $"waiting for answers: {string.Join(", ", _waiting.Select(r => r.Id))}";
+            var waiting = _waiting.Count == 0 ? "" : $"waiting: {string.Join(", ", _waiting.Select(r => $"{r.Id} ({r.Note})"))}";
             var failed = string.Join(", ", _failed.Select(r => r.Note is null ? r.Id : $"{r.Id} ({r.Note})"));
             return _failed.Count > 0 ? StageResult.Fail($"{failure}: {failed}" + (waiting.Length == 0 ? "" : "; " + waiting), evidence)
-                : _waiting.Count > 0 ? new StageResult(false, waiting, evidence, RunStatus.AwaitingAnswers)
                 : _sentBack.Count > 0 ? StageResult.SendBack($"sent back for rework: {string.Join(", ", _sentBack.Select(r => $"{r.Id} ({r.Note})"))}", evidence)
+                : _waiting.Count > 0 ? new StageResult(false, waiting, evidence, RunStatus.AwaitingAnswers)
                 : StageResult.Ok(summary, evidence);
         }
     }

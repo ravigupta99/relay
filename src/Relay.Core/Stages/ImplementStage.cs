@@ -54,10 +54,10 @@ public sealed class ImplementStage : IStage
             return StageResult.SendBack($"{baseline.Count} target(s) have checks that do not behave on the unchanged code as declared; the plan goes back to Understand");
         }
 
-        if (context.PendingTargets(Id).Count(p => CheckBaseline.AskWhenUnproven(context, p.Target, p.Record)) is var unproven and > 0)
+        // A target whose question this asks waits for its answer; the others are built meanwhile.
+        foreach (var (_, record) in context.PendingTargets(Id).Where(p => CheckBaseline.AskWhenUnproven(context, p.Target, p.Record)).ToList())
         {
-            context.Save();
-            throw new AwaitingAnswersException($"[{Id}] {unproven} target(s) have no check that shows the work is done; a person decides.");
+            outcomes.Wait(record, "waiting for answers");
         }
 
         using var slots = new SemaphoreSlim(Math.Max(1, context.Config.Limits.MaxParallelTargets));

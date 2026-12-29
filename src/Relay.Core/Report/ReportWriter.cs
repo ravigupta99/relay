@@ -56,7 +56,7 @@ public static class ReportWriter
             for (var i = 0; i < state.OpenQuestions.Count; i++)
             {
                 var q = state.OpenQuestions[i];
-                sb.AppendLine(Inv($"{i + 1}. **{q.Text}** ({q.Stage})"));
+                sb.AppendLine(Inv($"{i + 1}. **{q.Text}** ({q.Id}, {q.Stage}{(q.Target is null ? "" : ", " + q.Target)})"));
                 if (!string.IsNullOrWhiteSpace(q.Why))
                 {
                     sb.AppendLine(Inv($"   - Why it matters: {q.Why}"));

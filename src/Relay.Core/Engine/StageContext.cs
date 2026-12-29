@@ -90,27 +90,58 @@ public sealed class StageContext
     public IReadOnlyList<TargetDefinition> ActiveTargets() => TopologicalOrder(Targets);
 
     /// <summary>
-    /// Provisioned, not skipped targets that have not yet passed <paramref name="step"/>. Failed targets are included
-    /// and set back to running, so a resumed run retries them.
+    /// Provisioned targets that are ready for <paramref name="step"/> and have not yet passed it, dependencies first.
+    /// Each is checked as the caller comes to it, so a target whose dependency just asked a question is held back.
+    /// Failed targets are included and set back to running, so a resumed run retries them.
     /// </summary>
-    public IReadOnlyList<(TargetDefinition Target, TargetRecord Record)> PendingTargets(string step)
+    public IEnumerable<(TargetDefinition Target, TargetRecord Record)> PendingTargets(string step)
     {
-        var result = new List<(TargetDefinition, TargetRecord)>();
         foreach (var target in ActiveTargets())
         {
             var record = State.GetOrAddTarget(target.Id);
-            if (record.Steps.GetValueOrDefault("provision") != StepStatus.Succeeded
-                || record.Status == StepStatus.Skipped
-                || record.Steps.GetValueOrDefault(step) == StepStatus.Succeeded)
+            if (!Ready(record, step) || record.Steps.GetValueOrDefault(step) == StepStatus.Succeeded)
             {
                 continue;
             }
 
             record.Status = StepStatus.Running;
-            result.Add((target, record));
+            yield return (target, record);
+        }
+    }
+
+    /// <summary>
+    /// True when the target may run <paramref name="step"/>: it is not skipped, no question about it is open (a question
+    /// holds back only its target and its dependents), it passed every step of its own before this one in the run's
+    /// pipeline, and so did every target it depends on.
+    /// </summary>
+    public bool Ready(TargetRecord record, string step)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        lock (State)
+        {
+            if (record.Status == StepStatus.Skipped)
+            {
+                return false;
+            }
+
+            var dependencies = Targets.FirstOrDefault(t => string.Equals(t.Id, record.Id, StringComparison.OrdinalIgnoreCase))?.DependsOn ?? [];
+            return Passed(record) && State.Targets
+                .Where(t => t.Status != StepStatus.Skipped && dependencies.Contains(t.Id, StringComparer.OrdinalIgnoreCase))
+                .All(Passed);
         }
 
-        return result;
+        bool Passed(TargetRecord target) => !Held(target.Id)
+            && Phases.TargetSteps.TakeWhile(s => s != step).Where(s => Pipeline.Any(p => p.Id == s))
+                .All(s => target.Steps.GetValueOrDefault(s) == StepStatus.Succeeded);
+    }
+
+    /// <summary>True when a question about the target is open.</summary>
+    public bool Held(string targetId)
+    {
+        lock (State)
+        {
+            return State.OpenQuestions.Any(q => string.Equals(q.Target, targetId, StringComparison.OrdinalIgnoreCase));
+        }
     }
 
     /// <summary>The one way stages write outside the run folder and the checkouts.</summary>
@@ -167,8 +198,8 @@ public sealed class StageContext
                 {
                     State.OpenQuestions.Add(new Question
                     {
+                        // About the plan, so the whole run waits for it, not only the target that reported.
                         Stage = Stage.Id,
-                        Target = target,
                         Text = $"Agents have reported the plan wrong {State.PlanProblems} times already, and {source} reports it again:\n{problem}\nHow should the plan change?",
                         Why = "Relay revises the plan on an agent's report only twice per run, so repeated reports cannot loop forever.",
                         Recommendation = "Revise the plan as the agent describes.",

@@ -120,11 +120,11 @@ public sealed class WrapUpStage : IStage
         }
     }
 
-    /// <summary>A worktree whose commit is pushed and that has no local changes is no longer needed; its branch stays.</summary>
+    /// <summary>A worktree whose commit is pushed and that has no local changes is no longer needed; its branch stays. A target waiting for answers keeps it.</summary>
     private static async Task RemovePublishedWorktreesAsync(StageContext context)
     {
         var git = new GitOps(context.Commands, context.LogsDirectory);
-        foreach (var record in context.State.Targets.Where(t => t.Source is not null && t.Checkout is not null))
+        foreach (var record in context.State.Targets.Where(t => t.Source is not null && t.Checkout is not null && !context.Held(t.Id)))
         {
             if (context.Outbound.Pushed(record.Id, record.HeadCommit)
                 && await git.RemoveWorktreeAsync(record.Source!, record.Checkout!, record.Id).ConfigureAwait(false))
