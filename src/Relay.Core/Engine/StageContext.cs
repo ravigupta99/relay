@@ -113,24 +113,9 @@ public sealed class StageContext
         return result;
     }
 
-    /// <summary>True when an external write with this key already happened (so a resume does not repeat it).</summary>
-    public bool AlreadyWritten(string key)
-    {
-        lock (State)
-        {
-            return State.Writes.Any(w => w.Key == key);
-        }
-    }
-
-    public void RecordWrite(string key, string detail)
-    {
-        lock (State)
-        {
-            State.Writes.Add(new WriteRecord { Key = key, At = DateTimeOffset.UtcNow, Detail = detail });
-        }
-
-        Save();
-    }
+    /// <summary>The one way stages write outside the run folder and the checkouts.</summary>
+    public OutboundWrites Outbound => _outbound ??= new OutboundWrites(this);
+    private OutboundWrites? _outbound;
 
     /// <summary>
     /// Adds an agent session's assumptions to the run (its time and usage are counted as it runs, by <see cref="Engine.Budget"/>). When the agent asked questions,

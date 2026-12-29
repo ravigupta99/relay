@@ -10,9 +10,9 @@ namespace Relay.Core.Stages;
 /// Relay's own code, no agent: where the branch goes, that the pull request is a draft and which pull request gets the
 /// update are governance decisions, and the steps are the same every time. The planner proposes how each repository
 /// takes contributions (a branch, or a fork, from the repository's own documentation, which Relay checked exists); code
-/// decides from that and from facts: a developer who cannot push to the repository pushes to their fork. Each push and
-/// pull request update is recorded by target and commit, so a resumed run never repeats one. A remote that is neither
-/// GitHub nor Azure DevOps gets the push only.
+/// decides from that and from facts: a developer who cannot push to the repository pushes to their fork. Every write
+/// goes through <see cref="OutboundWrites"/>, which journals it by target and commit, so a resumed run never repeats one
+/// the host already has. A remote that is neither GitHub nor Azure DevOps gets the push only.
 /// </summary>
 public sealed class PublishStage : IStage
 {
@@ -56,14 +56,8 @@ public sealed class PublishStage : IStage
             throw new InvalidOperationException($"{target.Id}: {head[..8]} has not passed the code review gate; refusing to publish it.");
         }
 
-        var decision = context.Policy.EvaluatePush(branch);
-        if (!decision.Allowed)
-        {
-            throw new InvalidOperationException($"{target.Id}: {decision.Reason}");
-        }
-
         var host = CodeHost.For(target.Repo);
-        var fork = host is null ? null : await ForkIfNeededAsync(context, host, target, cancellationToken).ConfigureAwait(false);
+        var fork = host is null ? null : await ForkIfNeededAsync(context, host, target, record, cancellationToken).ConfigureAwait(false);
         var remote = "origin";
         if (fork is not null)
         {
@@ -71,46 +65,30 @@ public sealed class PublishStage : IStage
             await git.EnsureRemoteAsync(record.Source!, remote, fork.CloneUrl, target.Id).ConfigureAwait(false);
         }
 
-        var pushKey = $"push:{target.Id}:{head}";
-        if (!context.AlreadyWritten(pushKey))
-        {
-            if (!await git.RemoteIsAncestorAsync(record.Checkout!, remote, branch, head, target.Id).ConfigureAwait(false))
-            {
-                throw new InvalidOperationException($"{target.Id}: branch '{branch}' on {remote} has commits Relay does not have; refusing to overwrite them.");
-            }
-
-            var push = await git.GitAsync(record.Checkout!, $"git-push-{target.Id}", TimeSpan.FromMinutes(15), "push", remote, $"{head}:refs/heads/{branch}").ConfigureAwait(false);
-            GitOps.EnsureOk(push, "git push");
-            context.RecordWrite(pushKey, $"pushed {target.Id} {(fork is null ? "" : fork.Owner + ":")}{branch}@{head[..8]}");
-        }
-
-        var prKey = $"pr:{target.Id}:{head}";
-        if (host is null || !target.PullRequest || context.AlreadyWritten(prKey))
+        await context.Outbound.PushAsync(target, record, remote, fork?.Owner, cancellationToken).ConfigureAwait(false);
+        if (host is null || !target.PullRequest || context.Outbound.PullRequestUpdated(target.Id, head))
         {
             return;
         }
 
         var text = await SummaryAsync(context, target, record, cancellationToken).ConfigureAwait(false);
-        var logs = context.LogsDirectory;
-        var existing = await host.FindPullRequestAsync(context.Commands, fork?.Owner, branch, context.TempDirectory, logs, cancellationToken).ConfigureAwait(false);
-        switch (existing?.Outcome)
+        var existing = await host.FindPullRequestAsync(context.Commands, fork?.Owner, branch, context.TempDirectory, context.LogsDirectory, cancellationToken).ConfigureAwait(false);
+        if (existing is { Outcome: PullRequestOutcome.Merged or PullRequestOutcome.Closed })
         {
-            case PullRequestOutcome.Open:
-                await host.CommentAsync(context.Commands, existing.Url, text, context.TempDirectory, logs, cancellationToken).ConfigureAwait(false);
-                record.PullRequest = existing.Url;
-                context.RecordWrite(prKey, $"{target.Id}: commented on {existing.Url}");
-                break;
-            case PullRequestOutcome.Merged or PullRequestOutcome.Closed:
-                // The rework is pushed to its branch, but no pull request shows it; whether it becomes a new one is for people.
-                throw new InvalidOperationException($"{target.Id}: pull request {existing.Url} is {existing.Outcome.ToString().ToLowerInvariant()}, "
-                    + $"so the rework on {branch} is in no open pull request. Open one from that branch, or start a new task file for it.");
-            default:
-                var baseBranch = target.BaseBranch ?? await git.DefaultBranchAsync(record.Source!, target.Id).ConfigureAwait(false);
-                var draft = new PullRequestDraft($"[Relay] {target.Id}: {context.State.Title}", text, fork?.Owner, branch, baseBranch, WorkItems(context));
-                record.PullRequest = await host.OpenDraftPullRequestAsync(context.Commands, draft, context.TempDirectory, logs, cancellationToken).ConfigureAwait(false);
-                context.RecordWrite(prKey, $"{target.Id}: opened draft {record.PullRequest}");
-                break;
+            // The rework is pushed to its branch, but no pull request shows it; whether it becomes a new one is for people.
+            throw new InvalidOperationException($"{target.Id}: pull request {existing.Url} is {existing.Outcome.ToString().ToLowerInvariant()}, "
+                + $"so the rework on {branch} is in no open pull request. Open one from that branch, or start a new task file for it.");
         }
+
+        if (existing is not null && !context.Outbound.OpeningPullRequest(target.Id, head))
+        {
+            await context.Outbound.CommentAsync(target, record, host, existing.Url, text, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var baseBranch = target.BaseBranch ?? await git.DefaultBranchAsync(record.Source!, target.Id).ConfigureAwait(false);
+        var draft = new PullRequestDraft($"[Relay] {target.Id}: {context.State.Title}", text, fork?.Owner, branch, baseBranch, WorkItems(context));
+        await context.Outbound.OpenDraftPullRequestAsync(target, record, host, draft, existing, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -118,7 +96,7 @@ public sealed class PublishStage : IStage
     /// one (the planner's proposal) or when the developer cannot push to the repository: a fact the host reports, never a
     /// judgment.
     /// </summary>
-    private static async Task<Fork?> ForkIfNeededAsync(StageContext context, CodeHost host, TargetDefinition target, CancellationToken cancellationToken)
+    private static async Task<Fork?> ForkIfNeededAsync(StageContext context, CodeHost host, TargetDefinition target, TargetRecord record, CancellationToken cancellationToken)
     {
         var fork = target.Contribution == Contribution.Fork;
         if (!fork && !await host.CanPushAsync(context.Commands, context.TempDirectory, context.LogsDirectory, cancellationToken).ConfigureAwait(false))
@@ -127,7 +105,7 @@ public sealed class PublishStage : IStage
             fork = true;
         }
 
-        return fork ? await host.ForkAsync(context.Commands, context.TempDirectory, context.LogsDirectory, cancellationToken).ConfigureAwait(false) : null;
+        return fork ? await context.Outbound.ForkAsync(target, record, host, cancellationToken).ConfigureAwait(false) : null;
     }
 
     /// <summary>The Azure DevOps work items the task file links; each host links the ones it can.</summary>

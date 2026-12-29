@@ -20,6 +20,9 @@ Backlog: [docs/BACKLOG.md](docs/BACKLOG.md).
 - Agents propose; code decides and acts (docs/DESIGN.md, principle 2). A step with a fixed procedure or a governance
   consequence (where a branch goes, what a guard allows, what Relay writes to a code host) is code, not a prompt.
   Every agent output that drives a decision arrives through a typed tool and is checked in code before Relay acts.
+- Everything Relay writes outside the run folder and the checkouts (forks, pushes, pull requests, comments, tracker
+  updates) goes through `Engine/OutboundWrites`, which journals and reconciles it. A new kind of write is added there,
+  never beside it.
 - Reuse what exists before writing code: the Copilot SDK, MCP servers, official CLIs and libraries, git. Relay's own
   host code calls the official `az` and `gh` CLIs and stays thin.
 - Every backlog item says what it removes or replaces, not only what it adds.

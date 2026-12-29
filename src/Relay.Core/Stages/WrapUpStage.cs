@@ -77,7 +77,7 @@ public sealed class WrapUpStage : IStage
         var target = context.Targets.FirstOrDefault(t => t.Id == record.Id);
         if (record.PullRequest is null || target is null || CodeHost.For(target.Repo) is not { } host)
         {
-            return context.AlreadyWritten($"push:{record.Id}:{record.HeadCommit}")
+            return context.Outbound.Pushed(record.Id, record.HeadCommit)
                 ? $"branch {record.Branch} pushed; no pull request" + (target is { PullRequest: false } ? " (the task asks for the branch only)" : "")
                 : $"not published ({record.Status})" + (record.Note is null ? "" : $": {record.Note}");
         }
@@ -126,7 +126,7 @@ public sealed class WrapUpStage : IStage
         var git = new GitOps(context.Commands, context.LogsDirectory);
         foreach (var record in context.State.Targets.Where(t => t.Source is not null && t.Checkout is not null))
         {
-            if (context.AlreadyWritten($"push:{record.Id}:{record.HeadCommit}")
+            if (context.Outbound.Pushed(record.Id, record.HeadCommit)
                 && await git.RemoveWorktreeAsync(record.Source!, record.Checkout!, record.Id).ConfigureAwait(false))
             {
                 context.Log($"[wrapup] {record.Id}: worktree removed (branch {record.Branch} kept)");

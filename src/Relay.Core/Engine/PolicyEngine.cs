@@ -12,7 +12,7 @@ public sealed record PolicyDecision(bool Allowed, string Reason)
 /// <summary>
 /// The safety rules Relay enforces itself, independent of what agents are told. Shell commands are checked through the
 /// Copilot permission handler; pushes are checked before Relay makes them. Agents only read code hosts and trackers:
-/// pushing, opening and commenting on pull requests, and every other change there is Relay's own code (PublishStage),
+/// pushing, opening and commenting on pull requests, and every other change there is Relay's own code (OutboundWrites),
 /// after the checks and review pass. Approving and merging stay with people.
 /// </summary>
 public sealed partial class PolicyEngine(Policies policies)

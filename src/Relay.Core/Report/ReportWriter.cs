@@ -125,8 +125,14 @@ public static class ReportWriter
 
         if (state.Writes.Count > 0)
         {
+            // A write that is not done may or may not be on the host: the next run reads the host before making it again.
             sb.AppendLine().AppendLine("## External writes").AppendLine();
-            state.Writes.ForEach(w => sb.AppendLine(Inv($"- {w.At:yyyy-MM-dd HH:mm} UTC · {w.Detail}")));
+            state.Writes.ForEach(w => sb.AppendLine(Inv($"- {w.At:yyyy-MM-dd HH:mm} UTC · {w.Detail}") + w.Status switch
+            {
+                WriteStatus.Done => "",
+                WriteStatus.Intended => " · **interrupted, not confirmed**",
+                _ => Inv($" · **outcome unknown**: {Cell(w.Error)}"),
+            }));
         }
 
         sb.AppendLine().AppendLine("## Runs").AppendLine();

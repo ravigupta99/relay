@@ -48,7 +48,7 @@ public sealed class RunState
     public List<TargetRecord> Targets { get; set; } = [];
     public List<HumanTouch> HumanTouches { get; set; } = [];
 
-    /// <summary>External writes already performed, keyed so a resumed run never repeats one.</summary>
+    /// <summary>The journal of writes outside the run folder and the checkouts (<see cref="Engine.OutboundWrites"/>).</summary>
     public List<WriteRecord> Writes { get; set; } = [];
     public List<string> Assumptions { get; set; } = [];
 
@@ -305,11 +305,35 @@ public sealed class SourceRecord
     public string? Error { get; set; }
 }
 
+/// <summary>One write outside the run folder and the checkouts, journaled by <see cref="Engine.OutboundWrites"/>.</summary>
 public sealed class WriteRecord
 {
+    /// <summary>What the write is for, for example push:&lt;target&gt;:&lt;commit&gt;; a resumed run that comes to the same key reconciles it.</summary>
     public string Key { get; set; } = "";
+    public WriteStatus Status { get; set; }
+
+    /// <summary>When the status last changed.</summary>
     public DateTimeOffset At { get; set; }
     public string Detail { get; set; } = "";
+
+    /// <summary>Why the outcome is unknown: the error of the attempt.</summary>
+    public string? Error { get; set; }
+
+    /// <summary>Times Relay made the write; a question about an unproven outcome is asked once per attempt.</summary>
+    public int Attempts { get; set; }
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<WriteStatus>))]
+public enum WriteStatus
+{
+    /// <summary>Journaled before Relay made it; still so after a crash during the write.</summary>
+    Intended,
+
+    /// <summary>The host confirmed it, or a read of the host showed it happened.</summary>
+    Done,
+
+    /// <summary>The attempt failed or timed out, so the host may or may not have done it.</summary>
+    Unknown,
 }
 
 /// <summary>What the run spent across invocations, and the budget it ran under (Budget).</summary>

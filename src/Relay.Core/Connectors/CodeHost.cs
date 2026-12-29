@@ -11,7 +11,7 @@ namespace Relay.Core.Connectors;
 /// checks. Watching CI is a poll that runs every minute for as long as a pipeline takes; done in code it costs a CLI
 /// call and no tokens, and the host's own data (ADO policy types, GitHub check runs) tells CI checks from checks that
 /// wait on people, which a model only guesses. Writes (CodeHost.Publish.cs): forking, and opening or commenting on the
-/// target's draft pull request. Agents only read code hosts (PolicyEngine).
+/// target's draft pull request, which Relay makes only through OutboundWrites, and the reads that reconcile them. Agents only read code hosts (PolicyEngine).
 /// </summary>
 public abstract partial class CodeHost
 {

@@ -43,7 +43,7 @@ public sealed class CiStage : IStage
                 for (var cycle = 0; cycle <= maxCycles; cycle++)
                 {
                     // A fix from the previous cycle, or from an interrupted run, is pushed only after it passes checks and review.
-                    if (!context.AlreadyWritten($"push:{target.Id}:{record.HeadCommit}"))
+                    if (!context.Outbound.Pushed(target.Id, record.HeadCommit))
                     {
                         if (!await CheckFixAsync(context, git, target, record, cancellationToken).ConfigureAwait(false))
                         {
@@ -52,6 +52,11 @@ public sealed class CiStage : IStage
 
                         await PublishStage.PublishTargetAsync(context, git, target, record, cancellationToken).ConfigureAwait(false);
                         await Task.Delay(poll, cancellationToken).ConfigureAwait(false); // let the host register the new commit's checks
+                    }
+                    else if (!context.Outbound.PullRequestUpdated(target.Id, record.HeadCommit!))
+                    {
+                        // Pushed, but the pull request's update about it was interrupted: publishing reconciles it.
+                        await PublishStage.PublishTargetAsync(context, git, target, record, cancellationToken).ConfigureAwait(false);
                     }
 
                     var checks = await WaitForCiAsync(context, host, record, poll, wait, noChecksGrace, cancellationToken).ConfigureAwait(false);

@@ -828,6 +828,58 @@ public sealed class EndToEndTests
         Assert.IsEmpty(agent.Labels);
     }
 
+    [TestMethod]
+    public async Task PushTheRemoteRefuses_IsJournaledAsUnknown_AndTheNextRunPushesOnceTheRemoteAccepts()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var hook = Path.Combine(remote, "hooks", "pre-receive");
+        File.WriteAllText(hook, "#!/bin/sh\necho refused >&2\nexit 1\n");
+        var agent = new ScriptedAgent(remote);
+
+        var first = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
+
+        Assert.AreEqual(RunStatus.Failed, first.Status, first.Message);
+        var refused = first.Writes.Single();
+        Assert.AreEqual(WriteStatus.Unknown, refused.Status, "a failed attempt may still have reached the host");
+        StringAssert.Contains(refused.Error, "git push");
+        StringAssert.Contains(File.ReadAllText(Path.Combine(RunDirectory(first), "report.md")), "**outcome unknown**");
+
+        File.Delete(hook);
+        var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
+
+        Assert.AreEqual(RunStatus.Succeeded, second.Status, second.Message);
+        var pushed = second.Writes.Single();
+        Assert.AreEqual(WriteStatus.Done, pushed.Status);
+        Assert.AreEqual(2, pushed.Attempts, "the remote showed the commit missing, so the push was made again");
+        Assert.IsTrue((await Git(_root, "--git-dir", remote, "cat-file", "-e", $"relay/{second.RunId}/app:hello.txt")).Succeeded);
+    }
+
+    [TestMethod]
+    public async Task PushInterruptedBeforeItWasConfirmed_IsReconciledFromTheRemote_NotMadeAgain()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var agent = new ScriptedAgent(remote);
+        var first = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "publish");
+        Assert.AreEqual(RunStatus.Paused, first.Status, first.Message);
+
+        // As run.json is when Relay stops after the push reached the remote but before the remote confirmed it.
+        var store = new RunStore(Path.Combine(_root, "artifacts"));
+        var state = store.TryLoad(first.RunId)!;
+        state.Writes.Single().Status = WriteStatus.Intended;
+        state.GetOrAddStage("publish").Status = StepStatus.Pending;
+        store.Save(state);
+        var pushLog = Path.Combine(RunDirectory(first), "logs", "git-push-app.log");
+        File.Delete(pushLog);
+
+        var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
+
+        Assert.AreEqual(RunStatus.Succeeded, second.Status, second.Message);
+        var push = second.Writes.Single();
+        Assert.AreEqual(WriteStatus.Done, push.Status, "the remote branch holds the commit, so the push happened");
+        Assert.AreEqual(1, push.Attempts);
+        Assert.IsFalse(File.Exists(pushLog), "and git push did not run again");
+    }
+
     private static Task<RunState> Run(RelayConfig config, string taskFile, IAgentRunner agent, IHuman human, string? until) =>
         new RelayEngine(config, BuiltInStages.All(), agent, human, _ => { }).RunAsync(new RunOptions { TaskFile = taskFile, UntilStage = until });
     private static Task<RunState> Run(RelayConfig config, string taskFile, IAgentRunner agent, IHuman human) =>

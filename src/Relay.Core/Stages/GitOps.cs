@@ -137,6 +137,31 @@ public sealed class GitOps
         return (await GitAsync(path, $"git-ancestor-{targetId}", null, "merge-base", "--is-ancestor", $"{remote}/{branch}", commit).ConfigureAwait(false)).Succeeded;
     }
 
+    /// <summary>
+    /// True when <paramref name="commit"/> is on <paramref name="branch"/> as <paramref name="remote"/> has it now, false
+    /// when it is not or the branch does not exist there. Throws when the remote cannot be read, which proves nothing.
+    /// </summary>
+    public async Task<bool> RemoteContainsAsync(string path, string remote, string branch, string commit, string targetId)
+    {
+        var heads = await GitAsync(path, $"git-lsremote-{remote}-{targetId}", Short, "ls-remote", remote, "refs/heads/" + branch).ConfigureAwait(false);
+        EnsureOk(heads, $"git ls-remote {remote}");
+        var head = heads.StandardOutput.Split('\t', 2)[0].Trim();
+        if (head.Length == 0)
+        {
+            return false;
+        }
+
+        if (head == commit)
+        {
+            return true;
+        }
+
+        EnsureOk(await GitAsync(path, $"git-fetch-branch-{targetId}", Long, "fetch", remote, $"+refs/heads/{branch}:refs/remotes/{remote}/{branch}").ConfigureAwait(false),
+            $"git fetch {remote} {branch}");
+        return await IsAncestorAsync(path, commit, $"{remote}/{branch}", targetId).ConfigureAwait(false)
+            ?? throw new InvalidOperationException($"git cannot tell whether {commit[..8]} is on {remote}/{branch}; see logs/git-isancestor-{targetId}.log.");
+    }
+
     /// <summary>Adds the remote <paramref name="name"/> to the shared clone, or points it at <paramref name="url"/> when it differs.</summary>
     public async Task EnsureRemoteAsync(string source, string name, string url, string targetId)
     {

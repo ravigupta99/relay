@@ -179,7 +179,7 @@ public sealed class CopilotAgentRunner : IAgentRunner, IAsyncDisposable
             PermissionRequestWrite write when !IsInside(write.ResolvedPath ?? write.FileName, request) =>
                 PolicyDecision.Deny($"agents may only write inside their working folder ({request.WorkingDirectory}) and the run folder"),
             // The runtime approves tools that declare themselves read-only without asking; the rest come here. No agent
-            // changes a code host or tracker: Relay itself pushes, opens pull requests and comments (PublishStage).
+            // changes a code host or tracker: Relay itself pushes, opens pull requests and comments (OutboundWrites).
             // relay.yaml marks servers whose tools only read without saying so.
             PermissionRequestMcp mcp when !mcp.ReadOnly && _settings.McpServers.GetValueOrDefault(mcp.ServerName ?? "") is not { ReadOnly: true } =>
                 PolicyDecision.Deny("this tool can change external state; agents only read code hosts and trackers, and Relay publishes after the checks and review pass"),
