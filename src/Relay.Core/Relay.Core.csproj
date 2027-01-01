@@ -14,6 +14,32 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Relay.Core.Tests" />
+    <InternalsVisibleTo Include="relay" />
   </ItemGroup>
+
+  <PropertyGroup>
+    <EChartsVersion>6.0.0</EChartsVersion>
+    <EChartsDir>$(BaseIntermediateOutputPath)echarts/$(EChartsVersion)</EChartsDir>
+    <EChartsAssets>$(EChartsDir)/META-INF/resources/webjars/echarts/$(EChartsVersion)</EChartsAssets>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Report/Dashboard.html;Report/Dashboard.css;Report/Dashboard.js"
+                      LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="$(EChartsAssets)/dist/echarts.min.js;$(EChartsAssets)/NOTICE;$(EChartsAssets)/LICENSE;$(EChartsAssets)/licenses/LICENSE-d3"
+                      LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- WebJars packages the npm distribution as a zip, so builds need no node toolchain. -->
+  <Target Name="PrepareECharts" BeforeTargets="PrepareForBuild"
+          Inputs="$(MSBuildProjectFullPath)" Outputs="$(EChartsAssets)/dist/echarts.min.js">
+    <DownloadFile SourceUrl="https://repo.maven.apache.org/maven2/org/webjars/npm/echarts/$(EChartsVersion)/echarts-$(EChartsVersion).jar"
+                  DestinationFolder="$(EChartsDir)" DestinationFileName="echarts.jar" />
+    <VerifyFileHash File="$(EChartsDir)/echarts.jar" Algorithm="SHA256"
+                    Hash="3EB3DD7CC419E07038968B359967AD03BE39E88DF1286D55DFEBB29015A99C9B" />
+    <Unzip SourceFiles="$(EChartsDir)/echarts.jar" DestinationFolder="$(EChartsDir)"
+           Include="**/dist/echarts.min.js;**/NOTICE;**/LICENSE;**/licenses/LICENSE-d3" />
+    <Touch Files="$(EChartsAssets)/dist/echarts.min.js" />
+  </Target>
 
 </Project>

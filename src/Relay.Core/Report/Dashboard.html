@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Relay run report</title>
+<style>/*STYLE*/</style>
+</head>
+<body>
+<header>
+  <nav>
+    <div class="brand">
+      <svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true">
+        <path d="M4 23h7L21 9h7M4 9h6l4 5m4 4 4 5h6"></path>
+        <circle cx="4" cy="9" r="2"></circle>
+        <circle cx="28" cy="23" r="2"></circle>
+      </svg>
+      <strong>Relay</strong><span> / &nbsp; Run report</span>
+    </div>
+    <span id="connection" class="connection">Waiting for data</span>
+  </nav>
+</header>
+<main>
+  <div class="row heading">
+    <div>
+      <div class="eyebrow" id="meta">Run report</div>
+      <h1 id="title">Relay</h1>
+      <p class="muted" id="subtitle">Waiting for a snapshot</p>
+    </div>
+    <span class="pill" id="status">Starting</span>
+  </div>
+
+  <div id="questions" class="questions" aria-live="polite"></div>
+
+  <section class="metrics" aria-label="Run summary">
+    <div><small>Elapsed time</small><b id="elapsed">—</b><small id="elapsedNote">Active run time</small></div>
+    <div><small>Agent time</small><b id="agentTime">—</b><small id="agentNote">Includes parallel work</small></div>
+    <div><small>Cost</small><b id="costTotal">—</b><small id="costNote">No cost recorded</small></div>
+    <div><small>Agent calls</small><b id="callCount">0</b><small id="repeatCount">No repeat attempts</small></div>
+  </section>
+
+  <p id="emptyCalls" class="empty" hidden>No agent calls have been recorded yet.</p>
+  <div class="grid" id="charts">
+    <section id="activity">
+      <div class="row">
+        <h2>Agent timeline</h2>
+        <div class="actions" id="filter" aria-label="Timeline filter">
+          <button type="button" data-filter="all" aria-pressed="true">All calls</button>
+          <button type="button" data-filter="retries" aria-pressed="false">Repeat attempts</button>
+          <button type="button" id="targetFilter" hidden></button>
+        </div>
+      </div>
+      <div class="key" aria-hidden="true">
+        <span><i class="plan"></i>Plan</span>
+        <span><i class="implement"></i>Implement</span>
+        <span><i class="review"></i>Review</span>
+        <span><i class="retry"></i>Repeat</span>
+      </div>
+      <div id="timeline" class="chart" role="img" aria-label="Agent calls by target"></div>
+      <p class="chart-fallback" id="timelineFallback" hidden>Chart unavailable. Use the call table below.</p>
+      <div class="detail" id="callDetail" aria-live="polite">Select a call to inspect it.</div>
+    </section>
+    <section>
+      <div class="row">
+        <h2>Usage by target</h2>
+        <div class="actions" id="measure" aria-label="Usage measure">
+          <button type="button" data-measure="cost" aria-pressed="true">Cost</button>
+          <button type="button" data-measure="minutes" aria-pressed="false">Minutes</button>
+          <select id="costUnit" aria-label="Cost unit"></select>
+        </div>
+      </div>
+      <p class="muted chart-note">Across all calls, including repeat attempts</p>
+      <div id="usage" class="chart" role="img" aria-label="Usage totals by target"></div>
+      <p class="chart-fallback" id="usageFallback" hidden>Chart unavailable. Usage totals remain in the summary and call table.</p>
+      <div class="detail" id="breakdown" aria-live="polite"></div>
+    </section>
+  </div>
+
+  <section class="targets">
+    <div class="row"><h2>Target dependencies</h2><small>Arrows point to the dependent target</small></div>
+    <div id="targetList" class="target-list"></div>
+    <p id="emptyTargets" class="empty" hidden>No targets are recorded for this run.</p>
+  </section>
+
+  <section class="calls" id="callTableSection">
+    <div class="row"><h2>Agent calls</h2><small>Choose a row for the same details as the timeline</small></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Call</th><th>Target</th><th>Attempt</th><th>Started</th><th>Duration</th><th>Tokens in / out</th><th>Cost</th><th>State</th></tr></thead>
+        <tbody id="callRows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <footer class="row"><span>Relay &nbsp; / &nbsp; Read-only run report</span><span id="reportMode">Apache ECharts</span></footer>
+</main>
+<script type="application/json" id="snapshot">null</script>
+<script>/*ECHARTS*/</script>
+<script>/*DASHBOARD*/</script>
+</body>
+</html>

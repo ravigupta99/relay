@@ -122,7 +122,7 @@ public enum RunStatus
 {
     Running,
 
-    /// <summary>Stopped on request (--until); the next run continues.</summary>
+    /// <summary>Stopped on request (--until or cancellation); the next run continues.</summary>
     Paused,
 
     /// <summary>Waiting for a human to answer the open questions; the next run asks them.</summary>

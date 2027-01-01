@@ -78,6 +78,7 @@ public static class Program
         var state = await engine.RunAsync(new RunOptions
         {
             TaskFile = taskFile,
+            LiveReport = new LiveReport(),
             UntilStage = options.GetValueOrDefault("until"),
         }, cts.Token).ConfigureAwait(false);
 

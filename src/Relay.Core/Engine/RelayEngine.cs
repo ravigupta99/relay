@@ -13,6 +13,8 @@ public sealed class RunOptions
 
     /// <summary>Stop after this stage (inclusive); the next run continues from there.</summary>
     public string? UntilStage { get; init; }
+
+    internal ILiveReport? LiveReport { get; init; }
 }
 
 /// <summary>
@@ -96,6 +98,8 @@ public sealed class RelayEngine
         var policy = new PolicyEngine(_config.Policies);
         var commands = new CommandRunner(tempDirectory);
         using var budget = new Budget(state, _config.Limits, _agent, () => { lock (state) { store.Save(state); } });
+        await using var report = new HtmlReportWriter(state, budget, options.LiveReport, _log);
+        await report.StartAsync(store).ConfigureAwait(false);
         try
         {
             var enabled = _stages.Select(s => _config.Stages.GetValueOrDefault(s.Id)).OfType<StageDefinition>().Where(d => d.Enabled).ToList();
@@ -107,7 +111,12 @@ public sealed class RelayEngine
             Stop(state, RunStatus.Failed, ex.Message);
             return state;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            Stop(state, RunStatus.Paused, "Cancelled. Run again to resume.");
+            throw;
+        }
+        catch (Exception ex)
         {
             // An engine error (not a stage failure) still ends as a recorded, resumable Failed run with a report.
             Stop(state, RunStatus.Failed, $"Relay error: {ex.Message} Run again to resume.");
@@ -135,6 +144,8 @@ public sealed class RelayEngine
                 // The run's outcome stands; the questions are also at the top of report.md.
                 _log($"Could not update {QuestionsFile.Name}: {ex.Message}");
             }
+
+            report.Finish(runDirectory);
         }
     }
 
@@ -551,6 +562,7 @@ public sealed class RelayEngine
         }
 
         QuestionsFile.Number(state);
+        context.Save();
         var asked = DateTimeOffset.UtcNow;
         var answered = QuestionsFile.Read(state.OpenQuestions, context.RunDirectory, out var started)
             .Select(a => (a.Question, Decision: new Decision { Stage = a.Question.Stage, Question = a.Question.Text, Answer = a.Answer, By = "human" }))
