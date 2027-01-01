@@ -19,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Relay.Core\Relay.Core.csproj" />
+    <ProjectReference Include="..\..\src\Relay.Cli\Relay.Cli.csproj" />
   </ItemGroup>
 
   <ItemGroup>

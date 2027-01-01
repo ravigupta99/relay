@@ -20,6 +20,10 @@ public sealed class Budget : IDisposable
     private readonly Dictionary<UnitRecord, DateTimeOffset> _running = [];
     private readonly Timer _timer;
 
+    internal event Action? UsageChanged;
+
+    internal bool IsRunning(UnitRecord unit) => _running.ContainsKey(unit);
+
     public Budget(RunState state, Limits limits, IAgentRunner agent, Action save)
     {
         ArgumentNullException.ThrowIfNull(state);
@@ -133,6 +137,7 @@ public sealed class Budget : IDisposable
         }
 
         CancelIfSpent();
+        UsageChanged?.Invoke();
     }
 
     /// <summary>Why the budget is spent, counting the time of calls still running, or null while it is not.</summary>

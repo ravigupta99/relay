@@ -25,6 +25,7 @@ relay run  <task.md> [--until STAGE] [--accept-recommendations] [--config FILE]
 
 Running `relay run` again on the same file resumes it: finished stages are skipped and nothing is pushed twice. Relay reads the file and what it links to again each time, and revises the plan when something that matters changed. See [examples/task.md](examples/task.md).
 
+- Open the **Live dashboard** URL printed by `relay run` on the same machine to see the current stage, open questions, target dependencies, agent timeline and usage. The URL includes a private key for this invocation. The dashboard is read-only; answer questions in the terminal or `questions.md`. The listener stops when the command exits. Each resume prints a new URL.
 - Relay opens a draft PR per repository once its checks and review pass, with no approval step in Relay: you review the PR, your team approves it, and branch policies gate the merge. The PR links are printed at the end and listed under **Next steps for you** at the top of `report.md`.
 - `--accept-recommendations` accepts the clarifying agent's recommended answers when nobody is at the terminal. Otherwise the run stops and writes its questions to `questions.md` in the run folder: answer each in place, then `relay run` again (run in a terminal, it also asks them there).
 
@@ -54,6 +55,7 @@ Agents only read through these servers: no agent may change a code host or track
 ```text
 <artifacts>/runs/<run id>/
   report.md   what happened: open questions, status, time, tokens, stages, targets and PR state, decisions, drafts, assumptions
+  report.html interactive dashboard for the last invocation, including previous attempts; opens offline in a browser
   run.json    the full state; resume reads it, the report is rendered from it
   run.lock    held by the one `relay run` driving the run; a second one exits saying which process holds it
   questions.md  while the run waits for you: its questions, each with an Answer: line to fill in
@@ -80,4 +82,4 @@ dotnet build
 dotnet test
 ```
 
-The tests run the full pipeline against a local git repository with a scripted agent, so they are offline and take seconds.
+The first build downloads a pinned Apache ECharts distribution from Maven Central and verifies its SHA-256 before embedding the chart library and license notices. No Java or Node.js installation is needed. Tests run the pipeline against a local git repository with a scripted agent and exercise the dashboard over loopback.

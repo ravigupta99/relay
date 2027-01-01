@@ -65,6 +65,8 @@ public sealed class RunStore
 
     public const string LockFile = "run.lock";
 
+    internal event Action? Saved;
+
     public void Save(RunState state)
     {
         ArgumentNullException.ThrowIfNull(state);
@@ -78,6 +80,8 @@ public sealed class RunStore
             Retry(() => File.WriteAllText(temp, json));
             Retry(() => File.Move(temp, path, overwrite: true));
         }
+
+        Saved?.Invoke();
     }
 
     /// <summary>

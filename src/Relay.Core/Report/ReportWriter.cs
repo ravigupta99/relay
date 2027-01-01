@@ -5,7 +5,7 @@ using Relay.Core.Runs;
 namespace Relay.Core.Report;
 
 /// <summary>
-/// Renders run.json as report.md: the one human-readable view of a run. Mermaid diagrams render in VS Code,
+/// Renders run.json as report.md, the detailed record of a run. Mermaid diagrams render in VS Code,
 /// GitHub and Azure DevOps.
 /// </summary>
 public static class ReportWriter

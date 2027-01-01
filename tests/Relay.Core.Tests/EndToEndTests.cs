@@ -90,7 +90,7 @@ public sealed class EndToEndTests
         Assert.IsTrue(Directory.Exists(target.Source), "the shared clone stays for the next run");
 
         var runDirectory = RunDirectory(second);
-        CollectionAssert.AreEquivalent(new[] { "brief.md", "intake-notes.md", "plan.md", "report.md", "run.json", "run.lock" }, Directory.GetFiles(runDirectory).Select(Path.GetFileName).ToArray());
+        CollectionAssert.AreEquivalent(new[] { "brief.md", "intake-notes.md", "plan.md", "report.html", "report.md", "run.json", "run.lock" }, Directory.GetFiles(runDirectory).Select(Path.GetFileName).ToArray());
         var report = File.ReadAllText(Path.Combine(runDirectory, "report.md"));
         StringAssert.Contains(report, "## Draft: status-update");
         StringAssert.Contains(report, $"- app: branch {branch} pushed; no pull request", "the status update states what Relay did");
@@ -683,7 +683,7 @@ public sealed class EndToEndTests
         var agent = new ScriptedAgent(remote, async (request, call) => (request.Label, call) switch
         {
             ("clarify", _) => Clarified(),
-            ("implement:api", 1) => await Task.FromResult(Ask("Change the wire format?", "no")),
+            ("implement:api", 1) => await Task.FromResult(Ask("Change the wire format? </script>", "no")),
             _ => null,
         }, targets: [Target("api", remote, check), Target("docs", remote, check), Target("client", remote, check, "api")]);
 
@@ -696,6 +696,12 @@ public sealed class EndToEndTests
         Assert.AreEqual(StepStatus.Succeeded, first.Targets.Single(t => t.Id == "docs").Steps["review"], "and goes on through the code review gate");
         Assert.IsFalse(first.Targets.Single(t => t.Id == "api").Steps.ContainsKey("verify"), "the target that asked waits for its answer");
         CollectionAssert.DoesNotContain(agent.Labels, "implement:client", "a dependent waits for its dependency's answers");
+        var waiting = Report(first);
+        Assert.AreEqual("Change the wire format? </script>", waiting.GetProperty("questions")[0].GetProperty("text").GetString());
+        var client = waiting.GetProperty("targets").EnumerateArray().Single(t => t.GetProperty("id").GetString() == "client");
+        Assert.AreEqual("api", client.GetProperty("dependsOn")[0].GetString());
+        var docs = waiting.GetProperty("targets").EnumerateArray().Single(t => t.GetProperty("id").GetString() == "docs");
+        Assert.AreEqual("Review passed", docs.GetProperty("status").GetString());
 
         var second = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "review");
 
@@ -707,7 +713,132 @@ public sealed class EndToEndTests
         StringAssert.Contains(agent.LastPrompt["implement:client"], api);
         StringAssert.Contains(agent.LastPrompt["implement:client"], "agent-implement-api.log", "and what its dependency's agent found, in full");
         Assert.IsTrue(second.Targets.All(t => t.Steps.GetValueOrDefault("review") == StepStatus.Succeeded));
-        StringAssert.Contains(agent.LastPrompt["implement:api"], "Change the wire format? -> no", "the answer reaches the rerun agent");
+        StringAssert.Contains(agent.LastPrompt["implement:api"], "Change the wire format? </script> -> no", "the answer reaches the rerun agent");
+        var resumed = Report(second);
+        Assert.AreEqual(0, resumed.GetProperty("questions").GetArrayLength());
+        Assert.IsTrue(resumed.GetProperty("targets").EnumerateArray().All(t => t.GetProperty("status").GetString() == "Review passed"));
+        Assert.AreEqual(second.Units.Count, resumed.GetProperty("units").GetArrayLength());
+    }
+
+    private JsonElement Report(RunState state)
+    {
+        var html = File.ReadAllText(Path.Combine(RunDirectory(state), "report.html"));
+        const string tag = "<script type=\"application/json\" id=\"snapshot\">";
+        var start = html.IndexOf(tag, StringComparison.Ordinal) + tag.Length;
+        return JsonSerializer.Deserialize<JsonElement>(html[start..html.IndexOf("</script>", start, StringComparison.Ordinal)]);
+    }
+
+    [TestMethod]
+    public async Task LiveReport_ShowsUsageBeforeTheAgentReturns_AndFinishesWithTheOfflineSnapshot()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var agent = new ScriptedAgent(remote, async (_, _) =>
+        {
+            started.TrySetResult();
+            await release.Task.WaitAsync(timeout.Token);
+            return null;
+        }) { CostPerCall = 7 };
+        const string prefix = "Live dashboard: ";
+        Uri? dashboard = null;
+        var engine = new RelayEngine(config, BuiltInStages.All(), agent, new ScriptedHuman(answer: true), message =>
+        {
+            if (message.StartsWith(prefix, StringComparison.Ordinal))
+            {
+                dashboard = new Uri(message[prefix.Length..]);
+            }
+        });
+        var run = engine.RunAsync(new RunOptions { TaskFile = taskFile, UntilStage = "intake", LiveReport = new Cli.LiveReport() }, timeout.Token);
+        try
+        {
+            await started.Task.WaitAsync(timeout.Token);
+            Assert.IsNotNull(dashboard);
+            using var http = new HttpClient { BaseAddress = dashboard };
+            var shell = await http.GetStringAsync("/", timeout.Token);
+            Assert.DoesNotContain("Add a hello file", shell);
+            Assert.DoesNotContain(dashboard.Fragment[5..], shell);
+            using var denied = await http.GetAsync("/events?key=incorrect", HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            Assert.IsFalse(denied.IsSuccessStatusCode);
+            var events = "/events?" + dashboard.Fragment[1..];
+            using var crossOrigin = new HttpRequestMessage(HttpMethod.Get, events);
+            crossOrigin.Headers.Add("Origin", "https://example.com");
+            using var forbidden = await http.SendAsync(crossOrigin, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            Assert.IsFalse(forbidden.IsSuccessStatusCode);
+            using var first = new StreamReader(await http.GetStreamAsync(events, timeout.Token));
+            using var second = new StreamReader(await http.GetStreamAsync(events, timeout.Token));
+            foreach (var reader in new[] { first, second })
+            {
+                var snapshot = await ReadEvent(reader, "snapshot");
+                Assert.AreEqual(100, snapshot.GetProperty("inputTokens").GetInt32());
+                var unit = snapshot.GetProperty("units")[0];
+                Assert.IsTrue(unit.GetProperty("running").GetBoolean());
+                Assert.AreEqual(7, unit.GetProperty("cost").GetInt32());
+            }
+
+            release.SetResult();
+            var final = await ReadEvent(first, "final");
+            var state = await run;
+            Assert.AreEqual("Paused", final.GetProperty("status").GetString());
+            Assert.IsTrue(JsonElement.DeepEquals(final, Report(state)));
+            Assert.DoesNotContain(dashboard.Fragment[5..], File.ReadAllText(Path.Combine(RunDirectory(state), "report.html")));
+            await Assert.ThrowsAsync<HttpRequestException>(() => http.GetAsync("/", timeout.Token));
+        }
+        finally
+        {
+            release.TrySetResult();
+            await run;
+        }
+
+        async Task<JsonElement> ReadEvent(StreamReader reader, string name)
+        {
+            while (await reader.ReadLineAsync(timeout.Token) is { } line)
+            {
+                if (line == "event: " + name)
+                {
+                    var data = await reader.ReadLineAsync(timeout.Token);
+                    Assert.IsNotNull(data);
+                    return JsonSerializer.Deserialize<JsonElement>(data["data: ".Length..]);
+                }
+            }
+
+            throw new AssertFailedException($"Missing {name} event");
+        }
+    }
+
+    [TestMethod]
+    public async Task LiveReportUnavailable_StillWritesTheOfflineReport()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var engine = new RelayEngine(config, BuiltInStages.All(), new ScriptedAgent(remote), new ScriptedHuman(answer: true), _ => { });
+        var run = await engine.RunAsync(new RunOptions { TaskFile = taskFile, UntilStage = "intake", LiveReport = new UnavailableReport() });
+
+        Assert.AreEqual(RunStatus.Paused, run.Status);
+        Assert.AreEqual("Paused", Report(run).GetProperty("status").GetString());
+    }
+
+    private sealed class UnavailableReport : Core.Report.ILiveReport
+    {
+        public Task StartAsync(string html, Action<string> log) => throw new IOException("No listener available");
+        public void Publish(Func<string> snapshot, bool final) => throw new InvalidOperationException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [TestMethod]
+    public async Task UnwritableHtmlReport_DoesNotChangeTheOutcomeOrPreventResume()
+    {
+        var (config, taskFile, remote) = await ArrangeAsync();
+        var directory = new RunStore(config.Artifacts).RunDirectory(RunStore.RunIdFor(taskFile));
+        Directory.CreateDirectory(Path.Combine(directory, "report.html"));
+        var agent = new ScriptedAgent(remote);
+        var first = await Run(config, taskFile, agent, new ScriptedHuman(answer: false));
+        Assert.AreEqual(RunStatus.AwaitingAnswers, first.Status);
+        Assert.IsTrue(File.Exists(Path.Combine(directory, "report.md")));
+        Assert.IsTrue(File.Exists(Path.Combine(directory, "questions.md")));
+        Directory.Delete(Path.Combine(directory, "report.html"));
+        var resumed = await Run(config, taskFile, agent, new ScriptedHuman(answer: true), until: "plan_review");
+        Assert.AreEqual("Paused", Report(resumed).GetProperty("status").GetString());
     }
 
     [TestMethod]
@@ -891,6 +1022,10 @@ public sealed class EndToEndTests
         Assert.AreEqual(RunStatus.Failed, first.Status);
         StringAssert.Contains(first.Message, "Budget spent: 200 of 150 ai_credits");
         Assert.AreEqual(100, first.Units.Single(u => u.Label == "plan").Cost, "the cancelled call's spending is counted");
+        var snapshot = Report(first);
+        Assert.AreEqual(200, snapshot.GetProperty("cost").GetProperty("ai_credits").GetInt32());
+        Assert.AreEqual(150, snapshot.GetProperty("maxCost").GetProperty("amount").GetInt32());
+        Assert.IsFalse(snapshot.GetProperty("units").EnumerateArray().Any(u => u.GetProperty("running").GetBoolean()));
         StringAssert.Contains(await File.ReadAllTextAsync(Path.Combine(RunDirectory(first), "report.md")), "200 of 150 ai_credits, 50 over");
 
         var calls = agent.Labels.Count;
@@ -933,11 +1068,17 @@ public sealed class EndToEndTests
         var (config, taskFile, remote) = await ArrangeAsync();
         var hook = Path.Combine(remote, "hooks", "pre-receive");
         File.WriteAllText(hook, "#!/bin/sh\necho refused >&2\nexit 1\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(hook, File.GetUnixFileMode(hook) | UnixFileMode.UserExecute);
+        }
+
         var agent = new ScriptedAgent(remote);
 
         var first = await Run(config, taskFile, agent, new ScriptedHuman(answer: true));
 
         Assert.AreEqual(RunStatus.Failed, first.Status, first.Message);
+        Assert.AreEqual("Failed", Report(first).GetProperty("status").GetString());
         var refused = first.Writes.Single();
         Assert.AreEqual(WriteStatus.Unknown, refused.Status, "a failed attempt may still have reached the host");
         StringAssert.Contains(refused.Error, "git push");
@@ -999,8 +1140,15 @@ public sealed class EndToEndTests
         StringAssert.Contains(error.Message, $"process {Environment.ProcessId} on {Environment.MachineName}");
         stop.Cancel();
         await Assert.ThrowsAsync<OperationCanceledException>(() => first);
+        var interrupted = new RunStore(config.Artifacts).TryLoad(RunStore.RunIdFor(taskFile));
+        Assert.IsNotNull(interrupted);
+        Assert.AreEqual(RunStatus.Paused, interrupted.Status);
+        Assert.AreEqual("Paused", Report(interrupted).GetProperty("status").GetString());
+        StringAssert.Contains(File.ReadAllText(Path.Combine(RunDirectory(interrupted), "report.md")), "Paused");
         var resumed = await Run(config, taskFile, new ScriptedAgent(remote), new ScriptedHuman(answer: true));
+        Assert.AreEqual(RunStatus.Paused, resumed.Invocations[0].Outcome);
         Assert.AreEqual(RunStatus.Succeeded, resumed.Status, "the lock is released when its holder ends");
+        Assert.AreEqual("Succeeded", Report(resumed).GetProperty("status").GetString());
     }
 
     private static Task<RunState> Run(RelayConfig config, string taskFile, IAgentRunner agent, IHuman human, string? until) =>
